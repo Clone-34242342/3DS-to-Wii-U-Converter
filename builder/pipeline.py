@@ -40,6 +40,7 @@ import dumps  # noqa: E402
 import mods  # noqa: E402
 import shaderlogs  # noqa: E402
 import shared_archives  # noqa: E402
+import launcher_shaders  # noqa: E402
 import homebrew  # noqa: E402
 import wup_update  # noqa: E402
 import user_files  # noqa: E402
@@ -232,7 +233,7 @@ def make_title(game_dir, out, info, art=None, icon_art=None, style='picture', re
 
 
 # Stable UUID shared by all Converter library entries. Keep it across releases.
-CONVERTER_LIBRARY_NAMESPACE = 'edc83de4-6e36-4d27-961a-7a42dcaab123'
+CONVERTER_LIBRARY_NAMESPACE = launcher_shaders.NAMESPACE
 
 
 def package_conversion_inputs(source, content, inputs, mode, effective_entries):
@@ -264,7 +265,7 @@ def export_launcher_shaders(sd_root, shaders, game_dir, inputs):
     staging = Path(tempfile.mkdtemp(prefix='.incoming-', dir=inbox))
     try:
         files = {}
-        for name in ('shaders.gsh', 'shaders.idx', 'fallback-shaders.bin'):
+        for name in launcher_shaders.FILES:
             destination = staging / name
             sha256 = homebrew.copy_digest(shaders / name, destination)
             files[name] = {'size': destination.stat().st_size, 'sha256': sha256}

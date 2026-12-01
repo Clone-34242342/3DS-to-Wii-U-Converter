@@ -72,6 +72,22 @@ class OutputTests(unittest.TestCase):
         for name, record in manifest['files'].items():
             payload = (package / name).read_bytes()
             self.assertEqual(record, {'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()})
+        installed = {'library_namespace': manifest['library_namespace'], 'inputs': inputs,
+                     'effective': [{'path': name, 'sha256': digest} for name, digest in manifest['program_sha256'].items()]}
+        store = self.root / 'shader-store'
+        first = pipeline.launcher_shaders.install(package, store, installed, manifest['shader_contract'])
+        (shaders / 'shaders.idx').write_bytes(b'new index')
+        update = pipeline.export_launcher_shaders(self.root, shaders, game, inputs)
+        active = store / 'games' / inputs['program_id'] / 'active.json'
+        (update / 'shaders.idx').write_bytes(b'bad index')
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            pipeline.launcher_shaders.install(update, store, installed, manifest['shader_contract'])
+        self.assertEqual(json.loads(active.read_text()), {'current': first, 'previous': None})
+        (update / 'shaders.idx').write_bytes(b'new index')
+        second = pipeline.launcher_shaders.install(update, store, installed, manifest['shader_contract'])
+        self.assertEqual(json.loads(active.read_text()), {'current': second, 'previous': first})
+        self.assertEqual(len(list((store / 'blobs').iterdir())), 4)
+
 
     def test_preserved_programs_and_effective_content_have_distinct_hashes(self):
         from types import SimpleNamespace
