@@ -16,6 +16,8 @@ Keep standalone WUPs during migration. Explore optional thin Wii U Menu titles o
 
 Provide an import action for the user's 3DS system files. Validate the archive IDs and format, then store one copy in runtime-managed storage for all games in the launcher. Start with a directory the launcher can access on SD. A single launcher-owned installed data area can be tested if users prefer USB or internal storage. A separate system-files app adds cross-title access and lifecycle requirements, so test that access on hardware before making it a required install. Individual games declare the archives they need. Keep user dumps and console keys outside the repository and releases.
 
+The host import prototype is `python3 builder/shared_archives.py EXTRACTED_ROMFS_DIR SHARED_STORE`. It writes immutable set manifests and reuses matching archive blobs across sets. The launcher still needs to validate and open the selected set on the Wii U.
+
 ## Shader storage and correctness
 
 Use a shared shader directory with a compact per-game index. Share common built-ins and exact compiled blobs. Retain each game's vertex, geometry, material, and fallback selection keys. Keep generated cache entries versioned by shader semantics, stage, target, compiler, and binding layout. Reuse byte-identical programs safely and treat broader semantic deduplication as a separate correctness change. Stream the selected programs and keep a bounded resident cache. Install new indexes and library generations without discarding the previous generation before the new one is usable.
