@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 import tempfile
@@ -64,13 +65,46 @@ def import_archives(source, store):
     return result
 
 
+def activate_set(store, manifest):
+    """Publish a small lookup table the Wii U can read without a JSON parser."""
+    encoded = manifest.read_bytes()
+    generation = hashlib.sha256(encoded).hexdigest()
+    if manifest.resolve() != (store / 'sets' / f'{generation}.json').resolve():
+        raise ValueError('Select an intact manifest from this archive store')
+    data = json.loads(encoded)
+    archives = data.get('archives') if isinstance(data, dict) and data.get('format') == 1 else None
+    if (not isinstance(archives, dict) or not set(ESSENTIAL_ARCHIVES) <= archives.keys()
+            or not archives.keys() <= set(SYSTEM_ARCHIVES)):
+        raise ValueError('Invalid shared archive manifest')
+    for checksum in archives.values():
+        if not isinstance(checksum, str) or not re.fullmatch(r'[0-9a-f]{64}', checksum):
+            raise ValueError('Invalid shared archive checksum')
+        if digest_file(store / 'blobs' / f'{checksum}.romfs') != checksum:
+            raise ValueError(f'Shared archive failed integrity check: {checksum}')
+    payload = '3ds-system-archives 1\n' + ''.join(
+        f'{title_id} {checksum}\n' for title_id, checksum in sorted(archives.items()))
+    fd, temporary = tempfile.mkstemp(prefix='.active-', dir=store)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(payload.encode('ascii'))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, store / 'active.txt')
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='folder of extracted title-ID .romfs files')
     parser.add_argument('store', type=Path, help='shared system-archive storage folder')
+    parser.add_argument('--activate', action='store_true', help='select the imported set for the Wii U')
     args = parser.parse_args()
     try:
-        print(import_archives(args.source, args.store))
+        manifest = import_archives(args.source, args.store)
+        if args.activate:
+            activate_set(args.store, manifest)
+        print(manifest)
     except (OSError, ValueError) as error:
         parser.exit(1, f'{error}\n')
 

@@ -24,6 +24,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 
 #include "../cloud.h"
@@ -233,6 +234,32 @@ struct Archive {
     bool dlc = false;  // add-on content: host is the prefix of its contents' RomFS images, dlc_<content index>.romfs (builder/dumps.py)
 };
 
+#ifdef __WIIU__
+static std::string shared_system_archive_path(const char *name) {
+    constexpr char root[] = "fs:/vol/external01/3ds-converter/system-archives";
+    const std::string index = std::string(root) + "/active.txt";
+    const std::unique_ptr<FILE, decltype(&fclose)> file(fopen(index.c_str(), "rb"), fclose);
+    if (!file) return {};
+    char line[84];
+    if (!fgets(line, sizeof line, file.get()) || strcmp(line, "3ds-system-archives 1\n")) return {};
+    std::string match, previous_id;
+    for (unsigned count = 0; fgets(line, sizeof line, file.get()); ++count) {
+        if (count >= 7 || strlen(line) != 82 || line[16] != ' ' || line[81] != '\n')
+            return {};
+        constexpr char hex[] = "0123456789abcdef";
+        if (strspn(line, hex) != 16 || strspn(line + 17, hex) != 64) return {};
+        std::string id(line, 16);
+        if (id <= previous_id) return {};
+        previous_id = id;
+        if (!strncmp(line, name, 16)) {
+            match = std::string(root) + "/blobs/" + std::string(line + 17, 64) + ".romfs";
+        }
+    }
+    if (ferror(file.get()) || match.empty() || !fsys::exists(match)) return {};
+    return match;
+}
+#endif
+
 // System archives (NCCH archive 0x2345678A) come from system_archives/<title id>.romfs, next to the game files
 // in the working directory or in the source tree (tools/import_system_archives.py makes them).
 static std::string system_archive_path(u64 tid) {
@@ -240,7 +267,7 @@ static std::string system_archive_path(u64 tid) {
     snprintf(name, sizeof name, "%016llx.romfs", (unsigned long long)tid);
     #ifdef __WIIU__
     if (fsys::exists(g_game.dir + "/" + name)) return g_game.dir + "/" + name;
-    return "";  // the others are relative to the working directory, which on the console is the SD card
+    return shared_system_archive_path(name);
 #endif
     for (std::string dir : {g_game.dir + "/../system_archives/", g_game.dir + "/system_archives/", std::string("system_archives/")
 #ifdef RECOMP_SOURCE_DIR
