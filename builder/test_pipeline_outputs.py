@@ -253,7 +253,9 @@ def build_shadergen(*args): return 'unused'
 def build_code(g, args):
     global built
     built = g
-def build_shaders(*args): pass
+    g.runtime_flags = args.extra_flags
+def build_shaders(g, args):
+    g.pc_shaders_built = True
 ''')
         upstream = engine / 'tools/upstream.txt'
         learned = engine / 'games' / profile['slug'] / 'functions.txt'
@@ -292,6 +294,8 @@ def build_shaders(*args): pass
                 build = self.root / f'build-{number}'
                 argv = ['pipeline.py', '--game', 'made-up.3ds', '--otp', 'unused', '--out', str(self.root / 'out'), '--keep']
                 argv += (['--cold'] if cold else []) + (['--update', 'update.cia'] if updated else [])
+                if cold:
+                    argv += ['--precompiled-shaders-only']
                 argv += (['--mixed'] if explicit else []) + (['--mod', 'mod.zip'] if changed else [])
                 with ExitStack() as stack:
                     for owner, name, value in ((pipeline, 'ROOT', str(engine)), (pipeline, 'WORK', str(engine)),
@@ -314,6 +318,8 @@ def build_shaders(*args): pass
                     pipeline.main()
                     built = pipeline.sys.modules['build3ds'].built
                     self.assertEqual(built.mixed_called, mixed)
+                    self.assertEqual(built.runtime_flags, '-DRECOMP_PRECOMPILED_SHADERS_ONLY' if cold else None)
+                    self.assertTrue(built.pc_shaders_built)
                     self.assertEqual([Path(c.args[0][1]).name for c in commands.call_args_list],
                                      ['find_entries.py', 'cro_entries.py'] if discover else [])
                     self.assertEqual(Path(built.extra_functions).exists(), local is not None and bool(local) and not (cold or updated or changed))

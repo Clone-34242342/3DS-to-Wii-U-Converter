@@ -339,6 +339,8 @@ def main():
     ap.add_argument('--no-vc-menu', action='store_true', help="leave the DS Virtual Console menu out: the options menu, even with a folder found")
     ap.add_argument('--save', help="a 3DS save to pack in, which the game takes on the console (saves.py): Checkpoint's, JKSM's or an emulator's folder")
     menu = ap.add_mutually_exclusive_group()
+    ap.add_argument('--precompiled-shaders-only', action='store_true',
+                    help='keep PC shader precompilation and disable compilation of misses on the Wii U')
     ap.add_argument('--menu-style', choices=('new', 'classic'), default='new', help='choose the in-game options layout when building code')
     menu.add_argument('--no-menu', action='store_true', help='disable the in-game options menu')
     menu.add_argument('--menu-shortcut', metavar='BUTTON+BUTTON', help='two different buttons to open the in-game menu, for example L+R')
@@ -651,7 +653,12 @@ def build(a):
                 if r.returncode:
                     fail(f'{tool} failed')
 
-    args = types.SimpleNamespace(jobs=a.jobs, force=False, extra_flags='-DRECOMP_CLASSIC_MENU' if a.menu_style == 'classic' else None, only=None, opt=None)
+    runtime_flags = []
+    if a.menu_style == 'classic':
+        runtime_flags.append('-DRECOMP_CLASSIC_MENU')
+    if a.precompiled_shaders_only:
+        runtime_flags.append('-DRECOMP_PRECOMPILED_SHADERS_ONLY')
+    args = types.SimpleNamespace(jobs=a.jobs, force=False, extra_flags=' '.join(runtime_flags) or None, only=None, opt=None)
     original_stdout = sys.stdout
     sys.stdout = held = Held(Watch(original_stdout, PROGRESS), b3.context)
     shader_stop = []

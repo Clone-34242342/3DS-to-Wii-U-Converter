@@ -502,6 +502,7 @@ class App(QObject):
     sysOk, sysText = _p(bool, 'sysOk'), _p(str, 'sysText')
     buildText, buildCustom = _p(str, 'buildText'), _p(bool, 'buildCustom')
     outputFormat, homebrewParts = _p(str, 'outputFormat'), _p(str, 'homebrewParts')
+    compileShaderMisses = _p(bool, 'compileShaderMisses')
     wupUpdateParts = _p(str, 'wupUpdateParts')
     wupBaseVersion = _p(int, 'wupBaseVersion')
     wupUpdateVersion = _p(int, 'wupUpdateVersion')
@@ -571,6 +572,7 @@ class App(QObject):
                        menuShortcut=shortcut if pipeline.valid_menu_shortcut(shortcut) else '',
                        note='Pick one of your 3DS games to start. The builder reads its name and icon, and asks about its update and DLC.',
                        updateText='None', hasUpdate=False, dlcText='None', hasDlc=False, modText='None', hasMod=False, artText=NO_ART, hasArt=False, artUrl='', artOwn=False, iconText=NO_ART, hasIconArt=False, iconArtUrl='', tileUrl='', bezelText=NO_BEZEL, hasBezel=False, padArtText=NO_PAD_ART, hasPadArt=False, gameSoundText=NO_GAME_SOUND, hasGameSound=False, saveText=NO_SAVE, hasSave=False, artKeySet=bool(self.st.get('sgdb_key')), soundSet=os.path.isfile(BOOT_SOUND), artStyle=self.st.get('art_style', 'console'), gameMenu=self.st.get('game_menu', True) is not False, library=[], keysOk=False, keysNeeded=False, keysText='', otpOk=False,
+                       compileShaderMisses=self.st.get('compile_shader_misses', True),
                        otpText='', sysOk=False, sysText='', outputFormat=self.st.get('output_format', 'wup') if self.st.get('output_format') in ('wup','wup-update','homebrew') else 'wup', homebrewParts=self.st.get('homebrew_parts', 'full') if self.st.get('homebrew_parts') in ('full','binary','shaders','both') else 'full', wupBaseText=self.st.get('wup_base_manifest') or 'Choose the .base.json from the installed full WUP', hasWupBase=bool(self.st.get('wup_base_manifest')), wupUpdateParts=self.st.get('wup_update_parts','both') if self.st.get('wup_update_parts') in ('binary','both') else 'both', target=self.st.get('target', 'card'), destText='', cards=[], building=False, view='form', stages=[],
                        stage=-1, failed=False, progress=0.0, detail='', log='', resultText='', where='', dialog=None, version=VERSION,
                        buildName='', queueItems=[], queuePending=0, queueRunning=False,
@@ -1906,6 +1908,13 @@ class App(QObject):
         self.set(outputFormat=value)
         save_settings(self.st)
 
+    @Slot(bool)
+    def setCompileShaderMisses(self, value):
+        if self._s['building']: return
+        self.st['compile_shader_misses'] = value
+        self.set(compileShaderMisses=value)
+        save_settings(self.st)
+
     @Slot(str)
     def setWupUpdateParts(self, value):
         if self._s['building'] or value not in ('binary','both'): return
@@ -2300,6 +2309,8 @@ class App(QObject):
                      '--wup-update-version', str(self._s['wupUpdateVersion'])]
             argv += ['--wup-base-manifest', manifest]
         elif self._s['outputFormat'] == 'homebrew': argv += ['--homebrew-parts', self._s['homebrewParts']]
+        if not self._s['compileShaderMisses'] and not (self._s['outputFormat'] == 'homebrew' and self._s['homebrewParts'] == 'shaders'):
+            argv += ['--precompiled-shaders-only']
         system = self.st.get('system', '')
         if system:
             argv += ['--emulator', system]

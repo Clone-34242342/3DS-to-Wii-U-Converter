@@ -257,6 +257,10 @@ bool shader_compile_on() { return compiler != nullptr; }
 // Aroma's heap lock with this thread as the owner, since this thread's log and cache writes went through that hook, outside fs_begin. Every file call now goes
 // straight to IOS (fsa_direct.cpp, on consoles since 2026-11-07); this thread writes only its cache, inside fs_begin, and leaves the log to the card thread.
 void shader_compile_init() {
+#ifdef RECOMP_PRECOMPILED_SHADERS_ONLY
+    LOG("[glsl] off: precompiled shaders only\n");
+    return;
+#endif
     wiiu::fs_begin(0xC00A);
     const bool off = wiiu::debug_flag("noglslcompile");
     if (!off) {

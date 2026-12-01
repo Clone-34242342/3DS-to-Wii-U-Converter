@@ -1185,6 +1185,17 @@ ApplicationWindow {
                                         }
                                     }
                                     SRow {
+                                        visible: app.outputFormat !== "homebrew" || app.homebrewParts !== "shaders"
+                                        title: tr("Shader compilation")
+                                        sub: tr("The PC precompiles known shaders. The Wii U can compile supported shaders missing from the build.")
+                                        CheckBox {
+                                            text: tr("Compile missing shaders on Wii U")
+                                            checked: app.compileShaderMisses
+                                            enabled: !app.building
+                                            onToggled: app.setCompileShaderMisses(checked)
+                                        }
+                                    }
+                                    SRow {
                                         visible: app.outputFormat === "wup-update"
                                         title: tr("Installed base manifest")
                                         sub: app.wupBaseText
