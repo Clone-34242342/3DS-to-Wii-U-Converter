@@ -87,6 +87,15 @@ class OutputTests(unittest.TestCase):
         second = pipeline.launcher_shaders.install(update, store, installed, manifest['shader_contract'])
         self.assertEqual(json.loads(active.read_text()), {'current': second, 'previous': first})
         self.assertEqual(len(list((store / 'blobs').iterdir())), 4)
+        previous_index = store / 'blobs' / manifest['files']['shaders.idx']['sha256']
+        previous_index.write_bytes(b'modifiedxxx')
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            pipeline.launcher_shaders.rollback(store, installed, manifest['shader_contract'])
+        self.assertEqual(json.loads(active.read_text()), {'current': second, 'previous': first})
+        previous_index.write_bytes(b'shaders.idx')
+        self.assertEqual(pipeline.launcher_shaders.rollback(store, installed, manifest['shader_contract']), first)
+        self.assertEqual(json.loads(active.read_text()), {'current': first, 'previous': second})
+
 
 
     def test_preserved_programs_and_effective_content_have_distinct_hashes(self):
