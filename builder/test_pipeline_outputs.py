@@ -69,6 +69,7 @@ class OutputTests(unittest.TestCase):
         pipeline.package_conversion_inputs(retained, content, {'program_id': 'test'}, 'resumable', entries)
         manifest = json.loads((content / 'conversion-inputs/manifest.json').read_text())
         self.assertEqual(manifest['mode'], 'resumable')
+        self.assertEqual(manifest['library_namespace'], pipeline.CONVERTER_LIBRARY_NAMESPACE)
         retained_paths = {record['path'] for record in manifest['retained']}
         self.assertTrue({'conversion-inputs/base/code.bin', 'conversion-inputs/update/code.bin',
                          'conversion-inputs/base/exefs/00.bin', 'conversion-inputs/update/exefs/00.bin',

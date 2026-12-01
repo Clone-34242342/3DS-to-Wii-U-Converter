@@ -230,6 +230,10 @@ def make_title(game_dir, out, info, art=None, icon_art=None, style='picture', re
             os.link(os.path.join(game_dir, f), os.path.join(content, f))
 
 
+# Stable UUID shared by all Converter library entries. Keep it across releases.
+CONVERTER_LIBRARY_NAMESPACE = 'edc83de4-6e36-4d27-961a-7a42dcaab123'
+
+
 def package_conversion_inputs(source, content, inputs, mode, effective_entries):
     """Stage retained input files in the immutable title content."""
     destination = content / 'conversion-inputs'
@@ -248,7 +252,7 @@ def package_conversion_inputs(source, content, inputs, mode, effective_entries):
         if path.is_file() and (path.name in ('code.bin', 'exheader.bin', 'romfs.bin', 'exefs_icon.bin', 'dlp_child.romfs')
                                or path.name.startswith(('update_', 'dlc_')))
     ]
-    record = {'format': 1, 'inputs': inputs, 'mode': mode, 'retained': originals, 'effective': effective}
+    record = {'format': 1, 'library_namespace': CONVERTER_LIBRARY_NAMESPACE, 'inputs': inputs, 'mode': mode, 'retained': originals, 'effective': effective}
     (destination / 'manifest.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
 
 
