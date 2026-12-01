@@ -43,6 +43,7 @@ clean:
 
 RUNTIME := ../../third_party/3dsrecomp/runtime
 MODULE_FLAGS := -I$(RUNTIME) -I../../port/wiiu -DRECOMP_GAME_MODULE
+MODULE_OPT ?= -O1
 
 .PHONY: converted
 converted: build/converted_game.rpl
@@ -53,7 +54,7 @@ build/converted_exports.S: converted_exports.def | build
 .PHONY: force-converted
 build/converted_game.elf: converted.c build/converted_exports.S force-converted
 	test -n "$(GENERATED)" && test -f "$(GENERATED)/table.c" && test -n "$(PROGRAM_ID)"
-	$(PPC) $(FLAGS) $(SPECS) $(MODULE_FLAGS) -w -O1 -fno-math-errno -ffp-contract=off -fno-strict-aliasing \
+	$(PPC) $(FLAGS) $(SPECS) $(MODULE_FLAGS) -w $(MODULE_OPT) -fno-math-errno -ffp-contract=off -fno-strict-aliasing \
 		-nostdlib -Wl,-e,rpl_entry -DCONVERTER_PROGRAM_ID=$(PROGRAM_ID) \
 		converted.c build/converted_exports.S "$(GENERATED)"/*.c $(if $(GEOMETRY),"$(GEOMETRY)") -lgcc -o $@
 

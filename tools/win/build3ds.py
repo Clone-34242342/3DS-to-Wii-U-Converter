@@ -604,6 +604,10 @@ def build_game_code(g, args):
 
 
 def build_code(g, args):
+    if getattr(args, 'module_runtime', False):
+        link_setup()
+        link_game(g, build_runtime(g, args), None, getattr(args, 'link_flags', None))
+        return
     if need_gen(g):
         print('recompiling the game to C')
         do_gen(g, args)
@@ -652,10 +656,11 @@ def link_game(g, rt, code, link_flags=None):
     # the runtime goes first, so that its calls into the C library stay near
     open(rsp, 'w', newline='\n').write('\n'.join(rel(o) for o in objects))
     code_rsp = f'{WORK}/link/{g.name}_code.rsp'
-    code_objects = [f'{code}/{os.path.basename(c)[:-2]}.o' for c in sorted(glob.glob(g.gen_dir + '/*.c'))]
-    if os.path.isfile(code + '/gs_native.c') and os.path.isfile(code + '/gs_native.o'):
-        code_objects.append(code + '/gs_native.o')
-    open(code_rsp, 'w', newline='\n').write('\n'.join(rel(o) for o in code_objects))
+    if code is not None:
+        code_objects = [f'{code}/{os.path.basename(c)[:-2]}.o' for c in sorted(glob.glob(g.gen_dir + '/*.c'))]
+        if os.path.isfile(code + '/gs_native.c') and os.path.isfile(code + '/gs_native.o'):
+            code_objects.append(code + '/gs_native.o')
+        open(code_rsp, 'w', newline='\n').write('\n'.join(rel(o) for o in code_objects))
     elf = f'link/{g.name}.elf'
     if os.path.exists(f'{WORK}/{elf}'):
         os.remove(f'{WORK}/{elf}')
@@ -674,7 +679,10 @@ def link_game(g, rt, code, link_flags=None):
     argv += ['-Wl,--start-group']
     if FFL_TRIAL:
         argv += [rel(f'{FFL_TRIAL}/lib3dii_ffl_narrow.a'), rel(f'{DKP}/portlibs/ppc/lib/libz.a')]
-    argv += [f'-L{WUT}/lib', f'-L{CAFEGLSL_PPC}/lib', f'-L{ROOT}/toolchain/network_ppc/lib', '-lcurl', '-lmbedtls', '-lmbedx509', '-lmbedcrypto', '-lbrotlidec', '-lbrotlicommon', '-lz', '-lcafeglsl', '-lwut', '-lstdc++', '-lm', '-lc', '-lsysbase', '-lgcc', '-Wl,--end-group', f'@link/{g.name}_code.rsp', '-o', elf]
+    argv += [f'-L{WUT}/lib', f'-L{CAFEGLSL_PPC}/lib', f'-L{ROOT}/toolchain/network_ppc/lib', '-lcurl', '-lmbedtls', '-lmbedx509', '-lmbedcrypto', '-lbrotlidec', '-lbrotlicommon', '-lz', '-lcafeglsl', '-lwut', '-lstdc++', '-lm', '-lc', '-lsysbase', '-lgcc', '-Wl,--end-group']
+    if code is not None:
+        argv.append(f'@link/{g.name}_code.rsp')
+    argv += ['-o', elf]
     r = run(argv, cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     errors = sorted({re.sub(r'^.*ld(\.exe)?: ', '', x) for x in r.stdout.splitlines() if re.search(r'undefined reference|error|multiple definition|truncated', x)})
     for e in errors[:30]:
@@ -686,7 +694,7 @@ def link_game(g, rt, code, link_flags=None):
     with open(g.nm, 'wb') as f:
         run([BIN + 'nm.exe', '-n', elf], cwd=WORK, stdout=f)
     with open(g.nm, encoding='utf-8', errors='replace') as f:
-        validate_native_gs_symbols(f.read(), os.path.isfile(code + '/gs_native.o'))
+        validate_native_gs_symbols(f.read(), code is not None and os.path.isfile(code + '/gs_native.o'))
     r = run(['elf2rpl.exe', elf, os.path.relpath(out, WORK).replace('\\', '/')], cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     if r.returncode:
         sys.exit('elf2rpl failed:\n' + r.stdout[-1000:])

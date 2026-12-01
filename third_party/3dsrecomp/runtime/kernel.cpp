@@ -788,9 +788,13 @@ static void thread_exit_locked(Thread *t, Lock &lk) {
 }
 
 #ifdef RECOMP_RESUMABLE
+#ifndef RECOMP_MODULES
 extern "C" const u32 guest_resumable;
+#endif
 static void resumable_runner() {
+#ifndef RECOMP_MODULES
     if (!guest_resumable) FATAL("resumable kernel requires resumable generated code\n");
+#endif
     LOG("[state] experimental single-runner scheduler active\n");
     for (;;) {
         std::unique_lock<checkpoint::Gate> checkpoint_lock(checkpoint::gate());

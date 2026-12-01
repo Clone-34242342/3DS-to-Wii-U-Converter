@@ -15,3 +15,9 @@ With a local Builder work directory, run `make converted GENERATED=/path/to/gen_
 For the probe, use `converted_launcher.rpx` as the test title executable and place `converted_game.rpl` at `3ds-converter/probe/converted_game.rpl` on the SD card. The probe rejects an incompatible host ABI, binds a valid host, verifies the dispatch table, releases the module, and repeats. A successful bind establishes that the code and its metadata are loadable. Guest execution also needs a full initialized runtime, guest memory, and the game's assets.
 
 The December 1, 2026 Cemu run loaded and reloaded a 1.9 MiB converted RPL from the emulated SD card and validated all 16,245 dispatch entries. The case had no CRO or native geometry entries. Hardware loading and guest execution remain to be verified.
+
+## Urban Champion save-area boot test
+
+Build the boot RPX with `tools/linux/native_build.py code --resumable --module-runtime-probe` and the prepared Urban Champion inputs. Keep the normal title content alongside it. Place the matching Urban Champion RPL in the title's common save as `converter-module.rpl`. The boot RPX copies that file to a title-specific staging path on SD for Aroma's module loader. It keeps the loaded RPL bound for the life of the process.
+
+On December 1, 2026, the Cemu Aroma fork booted Urban Champion through this path. Replacing only the common-save RPL with a separately compiled variant reached the first rendered frame again. The installed boot RPX and a fixture in the account-save directory retained their hashes. This test used an unpacked title and a synthetic save marker. Gameplay save creation, WUP installation, module authenticity and rollback, and the native filesystem behavior on hardware still require verification.

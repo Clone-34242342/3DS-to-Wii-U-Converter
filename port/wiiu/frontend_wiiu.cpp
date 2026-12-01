@@ -1286,6 +1286,68 @@ static BOOL on_program(OSContext *c) { return on_exception(c, "program exception
 
 extern "C" const char g_build_stamp[];  // tools/win/build3ds.py writes it at every link
 
+#ifdef RECOMP_MODULES
+#include "converted_module.h"
+
+namespace gpu {
+void set_module_geometry(const void *table, u32 count);
+}
+
+static std::string stage_saved_module() {
+    namespace fs = std::filesystem;
+    const fs::path source = "fs:/vol/save/common/converter-module.rpl";
+    char relative[96];
+    snprintf(relative, sizeof(relative), "3ds-converter/boot/%016llx.rpl",
+             (unsigned long long)OSGetTitleID());
+    const fs::path destination = fs::path("fs:/vol/external01") / relative;
+    const fs::path temporary = destination.string() + ".new";
+    std::error_code error;
+    const auto size = fs::file_size(source, error);
+    if (error || !size || size > (64u << 20))
+        FATAL("Missing or invalid converted module in the game's common save.\n");
+    fs::create_directories(destination.parent_path(), error);
+    if (error || !fs::copy_file(source, temporary, fs::copy_options::overwrite_existing, error))
+        FATAL("Cannot stage the converted module from the game's save to SD.\n");
+    fs::rename(temporary, destination, error);
+    if (error) FATAL("Cannot publish the staged converted module.\n");
+    return std::string("~/") + relative;
+}
+
+static void bind_converted_game() {
+    // Single-game startup probe. The handle lives for the process lifetime because
+    // the runtime holds pointers into the module until all guest threads exit.
+    static const ConverterHost services = {
+        sizeof(services), CONVERTER_MODULE_ABI, &g_mem, &rt_preempt_flag,
+        &rt_checkpoint_requested, &rt_bulk_copy_enabled, rt_dispatch, rt_svc,
+        rt_preempt, rt_undefined, memcpy, sqrtf, sqrt,
+    };
+    OSDynLoad_Module handle;
+    void *symbol = nullptr;
+    const std::string path = stage_saved_module();
+    if (OSDynLoad_Acquire(path.c_str(), &handle) != OS_DYNLOAD_OK ||
+        OSDynLoad_FindExport(handle, OS_DYNLOAD_EXPORT_FUNC, "converter_bind", &symbol) != OS_DYNLOAD_OK ||
+        !symbol)
+        FATAL("Cannot load the converted game module from the SD card.\n");
+    auto bind = reinterpret_cast<ConverterBind>(symbol);
+    const auto *module = bind(&services);
+    if (!module || module->size < sizeof(*module) || module->abi != CONVERTER_MODULE_ABI ||
+        module->program_id != g_game.program_id || !module->entries || !module->entry_count ||
+        (module->cro_count && !module->cros) || (module->class_count && !module->classes) ||
+        (module->geometry_count && !module->geometry))
+        FATAL("Converted game module does not match this title or runtime.\n");
+#ifdef RECOMP_RESUMABLE
+    if (!module->resumable) FATAL("Converted game module needs resumable code.\n");
+#else
+    if (module->resumable) FATAL("Converted game module needs the resumable runtime.\n");
+#endif
+    set_game_code(module->entries, module->entry_count);
+    set_game_cros(module->cros, module->cro_count);
+    gpu::set_module_geometry(module->geometry, module->geometry_count);
+    OSReport("[converter] bound %u entries for %016llx\n", module->entry_count,
+             (unsigned long long)module->program_id);
+}
+#endif
+
 int main(int argc, char **argv) {
     OSReport("[3dii-u startup] main entered, build %s\n", g_build_stamp);
     LOG("[loader] build %s\n", g_build_stamp);
@@ -1344,6 +1406,9 @@ int main(int argc, char **argv) {
     stage("memory up");
     stage("loading game content");
     load_game(CONTENT_DIR);
+#ifdef RECOMP_MODULES
+    bind_converted_game();
+#endif
     stage("game loaded");
 #ifdef RECOMP_RESUMABLE
     checkpoint::initialize_persistent();
