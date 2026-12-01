@@ -18,6 +18,7 @@ import filecmp
 import io
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -37,6 +38,7 @@ import decrypt  # noqa: E402
 import dumps  # noqa: E402
 import mods  # noqa: E402
 import shaderlogs  # noqa: E402
+import shared_archives  # noqa: E402
 import homebrew  # noqa: E402
 import wup_update  # noqa: E402
 import user_files  # noqa: E402
@@ -213,11 +215,11 @@ def vc_menu(source, content):
 
 
 def make_title(game_dir, out, info, art=None, icon_art=None, style='picture', released='', case_scan=False, pad_bezel=None, pad_art=None,
-               boot_sound=None, screen_art=None, *, language=None, include_shaders=True):
+               boot_sound=None, screen_art=None, *, language=None, include_shaders=True, embed_system_archives=True):
     """the title every game gets, then its update, DLC and optional Download Play archive"""
     tool('make_game_title').make_title(os.path.join(out, 'title'), game_dir, os.path.join(out, info['slug'] + '.rpx'), os.path.join(out, 'shaders'),
                                        info['title_id'], info['name'], info['product'], ARCHIVES, art, icon_art, style, released, case_scan, pad_bezel,
-                                       pad_art, boot_sound, screen_art, include_shaders=include_shaders)
+                                       pad_art, boot_sound, screen_art, include_shaders=include_shaders, embed_system_archives=embed_system_archives)
     content = os.path.join(out, 'title', 'content')
     if language is not None:
         with open(os.path.join(content, 'language.txt'), 'w', encoding='ascii') as f:
@@ -328,6 +330,8 @@ def main():
     ap.add_argument('--homebrew-parts', choices=homebrew.PARTS, default='full')
     ap.add_argument('--card', help='an SD card: WUPs go in install, full Homebrew in wiiu/apps, update exports in wiiu/3dii-u/updates')
     ap.add_argument('--out', help='a folder to put the selected output in instead')
+    ap.add_argument('--shared-archive-probe', action='store_true',
+                    help='build a separate test WUP and put its system archives in shared storage on --card')
     ap.add_argument('--keep', action='store_true', help='keep the work files, for a quicker rebuild')
     ap.add_argument('--art', help="a picture (the cover art, say) for the start-up screens; the game's own icon otherwise")
     ap.add_argument('--icon-art', help="a complete custom Wii U Menu icon; otherwise the game's own icon with a Virtual Console frame")
@@ -428,6 +432,8 @@ def extract_dlp_child(parent, title_id, game_dir, tmp, keys):
 
 
 def build(a):
+    if a.shared_archive_probe and (a.output_format != 'wup' or not a.card or a.save or a.download_play_child is not None):
+        fail('The shared archive probe requires a full WUP on --card, without an imported save or a Download Play child.')
     if a.output_format == 'wup' and a.homebrew_parts != 'full':
         fail('Small update exports require Output: Homebrew.')
     partial = a.output_format == 'homebrew' and a.homebrew_parts != 'full'
@@ -493,6 +499,11 @@ def build(a):
         if native_id!=original_id:
             info['folder'] += '_NativeWUP'
             print(f'Native WUP title ID: {original_id:016X} -> {native_id:016X}. Existing legacy installs remain separate.',flush=True)
+
+    if a.shared_archive_probe:
+        info['title_id'] = f'000500003F{game.unique >> 8:06X}'
+        info['folder'] += '_SharedArchiveProbe'
+        info['name'] += ' (Shared Archive Probe)'
 
     input_summary = dict(program_id=f'{game.title_id:016X}', game_version=getattr(game,'version',0),
                          update=dict(title_id=f'{update.title_id:016X}',version=update.version) if update else None,
@@ -737,7 +748,7 @@ def build(a):
         case_scan = bool(a.art) and covers.is_case_scan(a.art, a.tdb)  # the folder is the covers' own
         title_shot = covers.title_screen(game.product, [game.name] + covers.other_names(game.product, a.tdb), a.tdb)
     make_title(game_dir, out, info, a.art, a.icon_art, a.art_style, released, case_scan, a.pad_bezel, a.pad_art, a.boot_sound, title_shot,
-               language=a.language, include_shaders=need_shaders)
+               language=a.language, include_shaders=need_shaders, embed_system_archives=not a.shared_archive_probe)
     if a.save:
         import saves
         try:
@@ -823,6 +834,14 @@ def build(a):
             size = sum(os.path.getsize(os.path.join(wup, f)) for f in os.listdir(wup))
             if shutil.disk_usage(install).free < size + (64 << 20):
                 fail(f'The SD card needs {size >> 20} MB free for this game.')
+            if a.shared_archive_probe:
+                store = Path(a.card) / '3ds-converter' / 'system-archives'
+                try:
+                    manifest = shared_archives.import_archives(Path(archives), store)
+                    shared_archives.activate_set(store, manifest)
+                except ValueError as error:
+                    fail(f'Shared archive setup failed: {error}. The game is built: it is in {wup}.')
+                print(f'Shared system archives activated: {manifest.stem}', flush=True)
             where = copy_to(wup, install)
             if not is_update: wup_update.write_manifest(where+'.base.json',base_record)
         except OSError as e:  # the WUP stays in the work folder, as with a folder build
