@@ -1,6 +1,7 @@
 """Failure injection for replacing a built WUP or its SD-card copy; all files are synthetic."""
 import os
 import hashlib
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -45,6 +46,41 @@ class OutputTests(unittest.TestCase):
     def tearDown(self):
         assert self.source.resolve().is_relative_to(self.root) and self.target.resolve().is_relative_to(self.root)
         self.temp.cleanup()
+
+    def test_preserved_programs_and_effective_content_have_distinct_hashes(self):
+        from types import SimpleNamespace
+        retained = self.root / 'retained'
+        content = self.root / 'content'
+        content.mkdir()
+        for index, role in enumerate(('base', 'update')):
+            code = bytes([index + 1]) * 32
+            header = bytes(0x800)
+            ncch_header = bytearray(0x200)
+            ncch_header[0x160:0x180] = hashlib.sha256(header[:0x400]).digest()
+            dump = SimpleNamespace(program=lambda: SimpleNamespace(
+                pread=lambda offset, size: header if offset else ncch_header))
+            with mock.patch.object(pipeline.dumps, 'exefs_files', return_value={'.code': code, 'icon': b'icon'}), mock.patch.object(pipeline.dumps, 'copy_romfs'):
+                pipeline.dumps.extract_program(dump, str(content), preserve_program=retained / role)
+        (content / 'code.bin').write_bytes(b'modded code')
+        (content / 'romfs.bin').write_bytes(b'base assets')
+        (content / 'update_romfs.bin').write_bytes(b'update assets')
+        entries = self.root / 'functions.txt'
+        entries.write_text('0x100000\n')
+        pipeline.package_conversion_inputs(retained, content, {'program_id': 'test'}, 'resumable', entries)
+        manifest = json.loads((content / 'conversion-inputs/manifest.json').read_text())
+        self.assertEqual(manifest['mode'], 'resumable')
+        retained_paths = {record['path'] for record in manifest['retained']}
+        self.assertTrue({'conversion-inputs/base/code.bin', 'conversion-inputs/update/code.bin',
+                         'conversion-inputs/base/exefs/00.bin', 'conversion-inputs/update/exefs/00.bin',
+                         'conversion-inputs/functions.txt'} <= retained_paths)
+        self.assertNotEqual((content / 'conversion-inputs/base/code.bin').read_bytes(),
+                            (content / 'conversion-inputs/update/code.bin').read_bytes())
+        self.assertEqual({record['path'] for record in manifest['effective']},
+                         {'code.bin', 'exheader.bin', 'romfs.bin', 'update_romfs.bin'})
+        for record in manifest['retained'] + manifest['effective']:
+            payload = (content / record['path']).read_bytes()
+            self.assertEqual(record['size'], len(payload))
+            self.assertEqual(record['sha256'], hashlib.sha256(payload).hexdigest())
 
     def test_disk_estimate_for_unpacked_cemu_checks(self):
         gib = 1 << 30
@@ -223,7 +259,6 @@ def build_shaders(*args): pass
             self.assertEqual(completed[0].read_bytes(), fake_tmd(b'completed WUP'))
 
     def test_compiler_policy_and_discovery_without_learned_assets(self):
-        import json
         import types
         with open(Path(__file__).with_name('compat.json'), encoding='utf-8') as f:
             profile = json.load(f)['0004000000033500']

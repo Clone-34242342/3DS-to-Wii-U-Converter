@@ -351,7 +351,7 @@ def copy_dlp(dump, out_dir):
         return copy_romfs(p, p.pread(0, MU), os.path.join(out_dir, 'dlp_child.romfs'))
 
 
-def extract_program(dump, out_dir, progress=None, romfs_name='romfs.bin'):
+def extract_program(dump, out_dir, progress=None, romfs_name='romfs.bin', *, preserve_program=None):
     """A game's or an update's program, from a plain dump, into out_dir. Returns the info written to info.json."""
     p = dump.program()
     nh = p.pread(0, 0x200)
@@ -374,6 +374,16 @@ def extract_program(dump, out_dir, progress=None, romfs_name='romfs.bin'):
         o.write(code)
     with open(os.path.join(out_dir, 'exheader.bin'), 'wb') as o:
         o.write(ex)
+    if preserve_program is not None:
+        preserve_program.mkdir(parents=True)
+        (preserve_program / 'exheader.bin').write_bytes(ex)
+        (preserve_program / 'code.bin').write_bytes(code)
+        # Preserve the original ExeFS payloads, including .code before BLZ decompression.
+        exefs = preserve_program / 'exefs'
+        exefs.mkdir()
+        for index, (name, payload) in enumerate(sorted(files.items())):
+            (exefs / f'{index:02d}.bin').write_bytes(payload)
+        (preserve_program / 'exefs.json').write_text(json.dumps(sorted(files)), encoding='utf-8')
     copy_romfs(p, nh, os.path.join(out_dir, romfs_name), progress)
     info = program_info(ex)
     with open(os.path.join(out_dir, 'info.json'), 'w') as o:
@@ -399,10 +409,10 @@ def title_info(dump):
     return struct.pack('<QQHHI', dump.title_id, dump.size, dump.version, 0, dump.cia.title_type if dump.cia else 0x40)
 
 
-def add_update(update, plain_update, game_dir, progress=None):
+def add_update(update, plain_update, game_dir, progress=None, *, preserve_program=None):
     """The update's code, exheader and ExeFS in place of the base's, and its RomFS beside the base's. update is the dump as given (for its
     version), plain_update a plain copy of it (the same dump if it was plain already)."""
-    info = extract_program(plain_update, game_dir, progress, romfs_name='update_romfs.bin')
+    info = extract_program(plain_update, game_dir, progress, romfs_name='update_romfs.bin', preserve_program=preserve_program)
     with open(os.path.join(game_dir, 'update_title.bin'), 'wb') as o:
         o.write(title_info(update))
     return info

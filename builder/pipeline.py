@@ -15,6 +15,7 @@ import argparse
 from contextlib import ExitStack, contextmanager
 import errno
 import filecmp
+import hashlib
 import io
 import json
 import os
@@ -229,6 +230,28 @@ def make_title(game_dir, out, info, art=None, icon_art=None, style='picture', re
             os.link(os.path.join(game_dir, f), os.path.join(content, f))
 
 
+def package_conversion_inputs(source, content, inputs, mode, effective_entries):
+    """Stage retained input files in the immutable title content."""
+    destination = content / 'conversion-inputs'
+    shutil.copytree(source, destination)
+    if effective_entries.is_file():
+        shutil.copyfile(effective_entries, destination / 'functions.txt')
+
+    def describe(path):
+        with path.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        return {'path': path.relative_to(content).as_posix(), 'size': path.stat().st_size, 'sha256': digest}
+
+    originals = [describe(path) for path in sorted(destination.rglob('*')) if path.is_file()]
+    effective = [
+        describe(path) for path in sorted(content.iterdir())
+        if path.is_file() and (path.name in ('code.bin', 'exheader.bin', 'romfs.bin', 'exefs_icon.bin', 'dlp_child.romfs')
+                               or path.name.startswith(('update_', 'dlc_')))
+    ]
+    record = {'format': 1, 'inputs': inputs, 'mode': mode, 'retained': originals, 'effective': effective}
+    (destination / 'manifest.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+
+
 @contextmanager
 def staged_output(target):
     with wup_safety.staged_outputs(target) as (new,):
@@ -330,6 +353,8 @@ def main():
     ap.add_argument('--homebrew-parts', choices=homebrew.PARTS, default='full')
     ap.add_argument('--card', help='an SD card: WUPs go in install, full Homebrew in wiiu/apps, update exports in wiiu/3dii-u/updates')
     ap.add_argument('--out', help='a folder to put the selected output in instead')
+    ap.add_argument('--preserve-conversion-inputs', action='store_true',
+                    help='retain original base and update program inputs in a full WUP')
     ap.add_argument('--shared-archive-probe', action='store_true',
                     help='build a separate test WUP and put its system archives in shared storage on --card')
     ap.add_argument('--keep', action='store_true', help='keep the work files, for a quicker rebuild')
@@ -432,6 +457,8 @@ def extract_dlp_child(parent, title_id, game_dir, tmp, keys):
 
 
 def build(a):
+    if a.preserve_conversion_inputs and (a.output_format != 'wup' or a.download_play_child is not None):
+        fail('Preserving conversion inputs requires a full WUP for the base game.')
     if a.shared_archive_probe and (a.output_format != 'wup' or not a.card or a.save or a.download_play_child is not None):
         fail('The shared archive probe requires a full WUP on --card, without an imported save or a Download Play child.')
     if a.output_format == 'wup' and a.homebrew_parts != 'full':
@@ -534,6 +561,7 @@ def build(a):
 
     game_dir = workspace_child(WORK_GAMES, info['slug'])
     tmp = workspace_child(WORK_GAMES, info['slug'] + '_decrypting')  # plain copies of what came encrypted
+    retained = Path(game_dir) / 'conversion-inputs' if a.preserve_conversion_inputs else None
     need = required_disk(game, extras, encrypted, cemu_only)
     os.makedirs(WORK_GAMES, exist_ok=True)
     if shutil.disk_usage(WORK_GAMES).free < need:
@@ -554,13 +582,15 @@ def build(a):
         if child_id is not None:
             extract_dlp_child(plain[game], child_id, game_dir, tmp, a.keys)
         else:
-            dumps.extract_program(plain[game], game_dir, lambda d, t: PROGRESS.at(d / t * (0.6 if extras else 1)))
+            preserve = {'preserve_program': retained / 'base'} if retained else {}
+            dumps.extract_program(plain[game], game_dir, lambda d, t: PROGRESS.at(d / t * (0.6 if extras else 1)), **preserve)
             try:
                 dumps.copy_dlp(plain[game], game_dir)
             except (dumps.DumpError, decrypt.DecryptError) as e:
                 print(f'Warning: skipping unreadable optional Download Play data. {e}', flush=True)
         if update:
-            info_u = dumps.add_update(update, plain[update], game_dir, lambda d, t: PROGRESS.at(0.6 + d / t * 0.2))
+            preserve = {'preserve_program': retained / 'update'} if retained else {}
+            info_u = dumps.add_update(update, plain[update], game_dir, lambda d, t: PROGRESS.at(0.6 + d / t * 0.2), **preserve)
             print(f'update v{update.version}: its code runs as {info_u["program_id"]}', flush=True)
         if dlc:
             print(f'DLC: {dumps.add_dlc(dlc, sources, game_dir, lambda d, t: PROGRESS.at(0.8 + d / t * 0.2))} contents', flush=True)
@@ -573,10 +603,15 @@ def build(a):
                 fail(f'Could not decrypt the selected 3DS system files. {e}')
             print(f'system archives from your emulator\'s files: {len(got)}', flush=True)
         # mods go on before anything's recompiled, so their code is recompiled with the game's
+        if retained and any(m.romfs for m in mod_list):
+            for role, name in (('base', 'romfs.bin'), ('update', 'update_romfs.bin')):
+                image = Path(game_dir) / name
+                if image.is_file():
+                    shutil.copyfile(image, retained / role / 'romfs.bin')
         mods.apply(mod_list, game_dir, lambda s: print(s, flush=True))
         for m in mod_list:
             m.close()
-    except (dumps.DumpError, decrypt.DecryptError, mods.ModError) as e:
+    except (OSError, dumps.DumpError, decrypt.DecryptError, mods.ModError) as e:
         fail(str(e))
     for d in plain.values():
         d.f.close()
@@ -749,6 +784,12 @@ def build(a):
         title_shot = covers.title_screen(game.product, [game.name] + covers.other_names(game.product, a.tdb), a.tdb)
     make_title(game_dir, out, info, a.art, a.icon_art, a.art_style, released, case_scan, a.pad_bezel, a.pad_art, a.boot_sound, title_shot,
                language=a.language, include_shaders=need_shaders, embed_system_archives=not a.shared_archive_probe)
+    if retained:
+        try:
+            package_conversion_inputs(retained, Path(out) / 'title' / 'content', input_summary, g.mode,
+                                      Path(b3.functions_list(g)))
+        except OSError as error:
+            fail(f'Could not package the preserved conversion inputs: {error}')
     if a.save:
         import saves
         try:

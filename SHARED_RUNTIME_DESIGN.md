@@ -10,6 +10,8 @@ Installing a converted game publishes a durable library entry on its selected st
 
 Use a small versioned C ABI between game modules and the runtime. Start with a minimal PowerPC RPL that exchanges callbacks and data with the launcher. Verify load, symbol resolution, memory requirements, exit, and switching between two payloads on Aroma hardware. A system RPL being loadable does not establish that a user RPL can load from the intended storage location. If teardown cannot safely reset all guest resources, relaunch the launcher process between games. Bump ABI versions only for incompatible changes. Fixes inside the ABI can ship as one runtime update. Changes to the recompiler's generated game code still require rebuilding modules.
 
+A full WUP built with `--preserve-conversion-inputs` keeps the original base and update program inputs separately in `content/conversion-inputs`. This includes the raw ExeFS payloads and the decompressed ARM code. Its versioned manifest inventories retained and effective files by relative path, size, and SHA-256. Unmodified base and update RomFS images are already in title content. When a RomFS mod is applied, the Builder also retains the pre-mod images. This is the input format for future on-console conversion. Module generation, activation, and rollback are separate from this packaging step.
+
 Keep standalone WUPs during migration. Explore optional thin Wii U Menu titles only after proving a supported way to pass a game ID to the launcher and verifying that existing saves can be imported safely.
 
 ## System archives
