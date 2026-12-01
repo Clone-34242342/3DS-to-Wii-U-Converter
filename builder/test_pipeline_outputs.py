@@ -47,6 +47,32 @@ class OutputTests(unittest.TestCase):
         assert self.source.resolve().is_relative_to(self.root) and self.target.resolve().is_relative_to(self.root)
         self.temp.cleanup()
 
+    def test_launcher_shader_package_publishes_only_complete_exports(self):
+        shaders = self.root / 'shaders'
+        shaders.mkdir()
+        game = self.root / 'game'
+        game.mkdir()
+        for name in ('code.bin', 'exheader.bin'):
+            (game / name).write_bytes(name.encode())
+        for name in ('shaders.gsh', 'shaders.idx'):
+            (shaders / name).write_bytes(name.encode())
+        inputs = {'program_id': '0004000000033500', 'game_version': 0, 'update': None, 'dlc': None}
+        with self.assertRaises(FileNotFoundError):
+            pipeline.export_launcher_shaders(self.root, shaders, game, inputs)
+        inbox = self.root / '3ds-converter' / 'inbox'
+        self.assertEqual(list(inbox.iterdir()), [])
+
+        (shaders / 'fallback-shaders.bin').write_bytes(b'GX2 fallback')
+        package = pipeline.export_launcher_shaders(self.root, shaders, game, inputs)
+        self.assertEqual(list(inbox.iterdir()), [package])
+        manifest = json.loads((package / 'manifest.json').read_text())
+        self.assertEqual(manifest['kind'], 'shaders')
+        self.assertEqual(manifest['inputs'], inputs)
+        self.assertEqual(set(manifest['files']), {'shaders.gsh', 'shaders.idx', 'fallback-shaders.bin'})
+        for name, record in manifest['files'].items():
+            payload = (package / name).read_bytes()
+            self.assertEqual(record, {'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()})
+
     def test_preserved_programs_and_effective_content_have_distinct_hashes(self):
         from types import SimpleNamespace
         retained = self.root / 'retained'

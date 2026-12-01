@@ -62,6 +62,7 @@ def stages_for(output_format='wup', parts='full'):
     if parts != 'shaders': names += STAGES[3:5]
     if parts != 'binary': names += [STAGES[5]]
     if output_format in ('wup','wup-update'): names += STAGES[6:]
+    elif output_format == 'launcher-shaders': names += [('Exporting launcher shaders', 10)]
     elif parts == 'full': names += [('Making the title', 2), ('Packing Homebrew', 10), ('Copying', 7)]
     else: names += [('Exporting Homebrew update', 10), ('Copying', 7)]
     return names
@@ -256,6 +257,32 @@ def package_conversion_inputs(source, content, inputs, mode, effective_entries):
     (destination / 'manifest.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
 
 
+def export_launcher_shaders(sd_root, shaders, game_dir, inputs):
+    inbox = sd_root / '3ds-converter' / 'inbox'
+    wup_safety.check_output(inbox)
+    inbox.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='.incoming-', dir=inbox))
+    try:
+        files = {}
+        for name in ('shaders.gsh', 'shaders.idx', 'fallback-shaders.bin'):
+            destination = staging / name
+            sha256 = homebrew.copy_digest(shaders / name, destination)
+            files[name] = {'size': destination.stat().st_size, 'sha256': sha256}
+        program = {}
+        for name in ('code.bin', 'exheader.bin'):
+            with (game_dir / name).open('rb') as stream:
+                program[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        manifest = {'format': 1, 'kind': 'shaders', 'library_namespace': CONVERTER_LIBRARY_NAMESPACE,
+                    'inputs': inputs, 'program_sha256': program, 'shader_contract': wup_update.shader_contract(ROOT),
+                    'files': files}
+        (staging / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        package = inbox / f'shaders-{inputs["program_id"]}-{staging.name.removeprefix(".incoming-")}'
+        os.replace(staging, package)
+        return package
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 @contextmanager
 def staged_output(target):
     with wup_safety.staged_outputs(target) as (new,):
@@ -349,7 +376,7 @@ def main():
     ap.add_argument('--emulator', help='a 3DS emulator\'s user folder (Azahar, Citra) or the 0004009b folder GodMode9 copies off your 3DS '
                                          '(title, in CTRNAND), for the system archives')
     ap.add_argument('--otp')
-    ap.add_argument('--output-format', choices=('wup','wup-update','homebrew'), default='wup')
+    ap.add_argument('--output-format', choices=('wup','wup-update','homebrew','launcher-shaders'), default='wup')
     ap.add_argument('--wup-update-parts', choices=wup_update.PARTS, default='both')
     ap.add_argument('--wup-base-version', type=int, default=wup_update.BASE_VERSION)
     ap.add_argument('--wup-update-version', type=int, default=wup_update.UPDATE_VERSION)
@@ -468,12 +495,15 @@ def build(a):
     if a.output_format == 'wup' and a.homebrew_parts != 'full':
         fail('Small update exports require Output: Homebrew.')
     partial = a.output_format == 'homebrew' and a.homebrew_parts != 'full'
-    need_code = not partial or a.homebrew_parts != 'shaders'
+    launcher_shaders = a.output_format == 'launcher-shaders'
+    if launcher_shaders and a.save:
+        fail('Launcher shader exports do not include player saves.')
+    need_code = not launcher_shaders and (not partial or a.homebrew_parts != 'shaders')
     is_update = a.output_format == 'wup-update'
     if is_update and a.save:
         fail('WUP updates contain executable/shader changes only. Import saves with a full base build or a save manager.')
     need_shaders = (not partial or a.homebrew_parts != 'binary') and not (is_update and a.wup_update_parts == 'binary')
-    PROGRESS.stages = stages_for(a.output_format, a.wup_update_parts if is_update else a.homebrew_parts)
+    PROGRESS.stages = stages_for(a.output_format, a.wup_update_parts if is_update else 'shaders' if launcher_shaders else a.homebrew_parts)
     try:
         for path in (WORK_GAMES, ARCHIVES, a.out):
             if path:
@@ -488,11 +518,12 @@ def build(a):
             fail('A Download Play child index must be between 0 and 255.')
         if os.environ.get('THREEDII_MEASURE') != '1' or a.card or a.update or a.dlc or a.mod or a.save:
             fail('Download Play child checks require a base game and THREEDII_MEASURE=1.')
-    problem = None if cemu_only or a.output_format == 'homebrew' else user_files.check_otp(a.otp or '')
+    problem = None if cemu_only or a.output_format in ('homebrew', 'launcher-shaders') else user_files.check_otp(a.otp or '')
     if problem:
         fail(problem)
     if a.card:
-        check_card(a.card, 'wiiu/apps' if a.output_format == 'homebrew' else 'install')
+        card_folder = {'homebrew': 'wiiu/apps', 'launcher-shaders': '3ds-converter/inbox'}
+        check_card(a.card, card_folder.get(a.output_format, 'install'))
 
     PROGRESS.stage('Reading your game')
     decrypt.use_keys(a.keys)
@@ -627,11 +658,11 @@ def build(a):
         if supplied: print('Bundled open-source system archives: ' + ', '.join(supplied), flush=True)
     except (OSError, dumps.DumpError) as e:
         fail(str(e))
-    if not partial and not dumps.have_system_archives(archives):  # a Miitopia built without them stopped on the console with FS "not found" (Nov 9)
+    if not (partial or launcher_shaders) and not dumps.have_system_archives(archives):  # a Miitopia built without them stopped on the console with FS "not found" (Nov 9)
         fail('The 3DS system files are missing: the Mii data, without which Mii games stop, and the shared font. Give --emulator Azahar\'s '
              'user folder (after its File > Set Up System Files) or the 0004009b folder GodMode9 copies off your 3DS (title, in CTRNAND).')
     lacking = [t for t in required_archives if not dumps.have_system_archives(archives, (t,))]
-    if lacking and not partial:
+    if lacking and not (partial or launcher_shaders):
         t = lacking[0]
         fail(f'This game needs {dumps.ARCHIVE_NAMES.get(t, "a font")} to start. Your 3DS system files are missing a readable copy. '
              f'With GodMode9, copy the {t[:8]} folder off your 3DS ([1:] SYSNAND CTRNAND > title), '
@@ -754,6 +785,19 @@ def build(a):
         gsl = os.path.splitext(dvlb)[0] + '.gsl'  # and its geometry programs, the same way
         if os.path.isfile(gsl):
             shutil.copyfile(gsl, os.path.join(learned, 'dvlb.gsl'))
+
+    if launcher_shaders:
+        PROGRESS.stage('Exporting launcher shaders')
+        try:
+            where = export_launcher_shaders(Path(a.card or a.out), Path(g.shaders), Path(game_dir), input_summary)
+        except (OSError, ValueError) as error:
+            fail(f'Launcher shader export failed: {error}')
+        if not a.keep:
+            shutil.rmtree(game_dir, ignore_errors=True)
+        PROGRESS.done, PROGRESS.share = 100, 0
+        PROGRESS.at(1)
+        print(f'@done {where}', flush=True)
+        return
 
     # Every game and packaging mode uses the same optional SD-root file.
     import multiplayer
