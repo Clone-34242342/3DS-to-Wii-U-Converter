@@ -14,6 +14,8 @@ Use a small versioned C ABI between game modules and the runtime. Start with a m
 
 A full WUP built with `--preserve-conversion-inputs` keeps the original base and update program inputs separately in `content/conversion-inputs`. This includes the raw ExeFS payloads and the decompressed ARM code. Its versioned manifest inventories retained and effective files by relative path, size, and SHA-256. Unmodified base and update RomFS images are already in title content. When a RomFS mod is applied, the Builder also retains the pre-mod images. This is the input format for future on-console conversion. Module generation, activation, and rollback are separate from this packaging step.
 
+The PC Builder can export games, replacement native modules, and precompiled shader packs into the same SD inbox, `3ds-converter/inbox/`. Each package declares its kind, the library namespace, the game and input identity, compatibility requirements, and file sizes and hashes. The launcher validates and imports these packages into its own writable library storage. An installed launcher uses its shared save area where that storage model passes hardware testing. The homebrew launcher can use a persistent SD-backed directory. Player saves are separate. Shader-only imports update the shared shader library and per-game index without replacing the game module. Native module and shader updates retain the previous usable generation until activation succeeds. Wii U-generated modules and shaders can use the same library formats.
+
 Keep standalone WUPs during migration. Explore optional thin Wii U Menu titles only after proving a supported way to pass a game ID to the launcher and verifying that existing saves can be imported safely.
 
 ## System archives
