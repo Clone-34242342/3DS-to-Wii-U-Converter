@@ -40,3 +40,31 @@ stage-sd: build/converter_probe_a.rpl build/converter_probe_b.rpl
 
 clean:
 	rm -rf build
+
+RUNTIME := ../../third_party/3dsrecomp/runtime
+MODULE_FLAGS := -I$(RUNTIME) -I../../port/wiiu -DRECOMP_GAME_MODULE
+
+.PHONY: converted
+converted: build/converted_game.rpl
+
+build/converted_exports.S: converted_exports.def | build
+	$(TOOLS)/rplexportgen $< $@
+
+.PHONY: force-converted
+build/converted_game.elf: converted.c build/converted_exports.S force-converted
+	test -n "$(GENERATED)" && test -f "$(GENERATED)/table.c" && test -n "$(PROGRAM_ID)"
+	$(PPC) $(FLAGS) $(SPECS) $(MODULE_FLAGS) -w -O1 -fno-math-errno -ffp-contract=off -fno-strict-aliasing \
+		-nostdlib -Wl,-e,rpl_entry -DCONVERTER_PROGRAM_ID=$(PROGRAM_ID) \
+		converted.c build/converted_exports.S "$(GENERATED)"/*.c $(if $(GEOMETRY),"$(GEOMETRY)") -lgcc -o $@
+
+converted: build/converted_launcher.rpx
+
+build/converted_launcher.elf: converted_launcher.c force-converted | build
+	test -n "$(PROGRAM_ID)"
+	$(PPC) $(FLAGS) $(SPECS) -I$(RUNTIME) -I../../port/wiiu -DCONVERTER_PROGRAM_ID=$(PROGRAM_ID) \
+		$< -L$(WUT)/lib -lwut -lm -o $@
+
+.PHONY: stage-converted
+stage-converted: converted
+	test -n "$(STAGING_ROOT)"
+	install -D -m 644 build/converted_game.rpl "$(STAGING_ROOT)/3ds-converter/probe/converted_game.rpl"

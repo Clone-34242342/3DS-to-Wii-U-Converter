@@ -7,3 +7,11 @@ For the installed-title experiment, place all three outputs in the test title's 
 Look for `[converter-probe] title code A/B/A: PASS` and `[converter-probe] SD library A/B/A: PASS`. The probe acquires and releases each module, checks the exported structure size, ABI version, and game ID, then calls into module-owned state twice. Reloading the first module must start its counter over. The SD case uses Aroma-style `~/` paths and unique module names so the title-code modules cannot satisfy the SD loads.
 
 On December 1, 2026, both cases passed in the local Aroma-enabled Cemu fork, using a synthetic title folder and an isolated emulated SD card. Confirm both cases on real hardware before relying on SD RPL loading. This probe does not exercise game-sized modules, save isolation, or launcher updates.
+
+## Converted game code
+
+With a local Builder work directory, run `make converted GENERATED=/path/to/gen_resumable PROGRAM_ID=0xYOUR_3DS_PROGRAM_ID` using the effective program ID in that build's `info.json`. Set `GEOMETRY` to the generated `gs_native.c` if it exists. The compiler builds the generated functions against the versioned host callback table and links one RPL. Build outputs contain game code and must stay local.
+
+For the probe, use `converted_launcher.rpx` as the test title executable and place `converted_game.rpl` at `3ds-converter/probe/converted_game.rpl` on the SD card. The probe rejects an incompatible host ABI, binds a valid host, verifies the dispatch table, releases the module, and repeats. A successful bind establishes that the code and its metadata are loadable. Guest execution also needs a full initialized runtime, guest memory, and the game's assets.
+
+The December 1, 2026 Cemu run loaded and reloaded a 1.9 MiB converted RPL from the emulated SD card and validated all 16,245 dispatch entries. The case had no CRO or native geometry entries. Hardware loading and guest execution remain to be verified.
