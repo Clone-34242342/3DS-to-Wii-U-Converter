@@ -31,13 +31,21 @@ static bool run_module(const char *name, uint32_t expected_id)
     return ok;
 }
 
+static void run_switch_test(const char *storage, const char *module_a, const char *module_b)
+{
+    const bool first = run_module(module_a, 1);
+    const bool second = run_module(module_b, 2);
+    const bool reload = run_module(module_a, 1);
+    OSReport("[converter-probe] %s A/B/A: %s\n",
+             storage, first && second && reload ? "PASS" : "FAIL");
+}
+
 int main(void)
 {
     WHBProcInit();
-    const bool first = run_module("converter_probe_a.rpl", 1);
-    const bool second = run_module("converter_probe_b.rpl", 2);
-    const bool reload = run_module("converter_probe_a.rpl", 1);
-    OSReport("[converter-probe] A/B/A: %s\n", first && second && reload ? "PASS" : "FAIL");
+    run_switch_test("title code", "converter_probe_a.rpl", "converter_probe_b.rpl");
+    run_switch_test("SD library", "~/3ds-converter/probe/converter_sd_a.rpl",
+                    "~/3ds-converter/probe/converter_sd_b.rpl");
     while (WHBProcIsRunning())
         OSSleepTicks(OSMillisecondsToTicks(25));
     WHBProcShutdown();
