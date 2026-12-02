@@ -1647,6 +1647,15 @@ struct FsUser : Service {
                 char nm[24];
                 snprintf(nm, sizeof nm, "%08x.romfs", p.data.size() >= 8 ? p.word(1) : 0);
                 host += nm;
+            } else if (p.data.size() == 20 && p.word(2) == 2) {
+                // NCCH file paths select the section independently of the title.
+                // System titles store public ExeFS assets beside their RomFS.
+                const char *name = reinterpret_cast<const char *>(p.data.data() + 12);
+                const std::string asset(name, strnlen(name, 8));
+                VLOG("[fs] system ExeFS content %u, asset %.8s\n", p.word(1), asset.c_str());
+                if (p.word(1) != 0 || (asset != "icon" && asset != "banner" && asset != "logo"))
+                    return ERR_NOT_FOUND;
+                host = fsys::path(host).replace_extension("exefs_" + asset + ".bin").string();
             }
             fs->path = host;
             fs->fd = open(host.c_str(), O_RDONLY);
