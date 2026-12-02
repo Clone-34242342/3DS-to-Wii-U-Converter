@@ -224,6 +224,11 @@ with tempfile.TemporaryDirectory() as tmp:
     sound = made('picture', boot_sound=os.path.join(tmp, 'start.wav'))[1]
     assert sound[:4] == struct.pack('>I', 2) and len(sound) > 8 + 4 * 24000 // 2, 'a WAV given as the sound was not made into one'
     assert open(os.path.join(tmp, 'title', 'content', 'fallback-shaders.bin'), 'rb').read() == b'fallback fixture'
+    # System programs such as HOME Menu can have ExeFS code and no SMDH.
+    os.remove(os.path.join(game, 'exefs', 'icon.bin'))
+    middle, _ = made('picture', art=None)
+    assert all(near(pixel, title.BACKGROUND) for pixel in middle.values())
+    assert not os.path.exists(os.path.join(tmp, 'title', 'content', 'exefs_icon.bin'))
     os.remove(os.path.join(shaders, 'fallback-shaders.bin'))
     before = open(os.path.join(tmp, 'title', 'content', 'romfs.bin'), 'rb').read()
     try:

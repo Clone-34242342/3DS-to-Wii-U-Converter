@@ -324,7 +324,8 @@ def make_title(title, game, rpx, shaders, title_id, name, product, archives=ARCH
     icon_bin = os.path.join(game, 'exefs', 'icon.bin')
     if not os.path.isfile(icon_bin):
         icon_bin = os.path.join(game, 'icon.bin')
-    icon = icon_pixels(icon_bin)
+    has_icon = os.path.isfile(icon_bin)
+    icon = icon_pixels(icon_bin) if has_icon else [[BACKGROUND] * 48 for _ in range(48)]
     meta_dir = os.path.join(title, 'meta')
     write_art_tga(os.path.join(meta_dir, 'iconTex.tga'), vc_icon_pixels(icon), 32)
     write_tga(os.path.join(meta_dir, 'bootLogoTex.tga'), icon, 170, 42, 32, 0, (0, 0, 0))
@@ -384,7 +385,8 @@ def make_title(title, game, rpx, shaders, title_id, name, product, archives=ARCH
     content = os.path.join(title, 'content')
     for f in ('exheader.bin', 'code.bin', 'romfs.bin'):
         link(os.path.join(game, f), os.path.join(content, f))
-    link(icon_bin, os.path.join(content, 'exefs_icon.bin'))
+    if has_icon:
+        link(icon_bin, os.path.join(content, 'exefs_icon.bin'))
     if embed_system_archives:
         for f in os.listdir(archives):
             link(os.path.join(archives, f), os.path.join(content, f))
