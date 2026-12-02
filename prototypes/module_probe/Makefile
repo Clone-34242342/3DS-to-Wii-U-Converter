@@ -42,7 +42,7 @@ clean:
 	rm -rf build
 
 RUNTIME := ../../third_party/3dsrecomp/runtime
-MODULE_FLAGS := -I$(RUNTIME) -I../../port/wiiu -DRECOMP_GAME_MODULE
+MODULE_FLAGS := -I../../port -I$(RUNTIME) -I../../port/wiiu -DRECOMP_GAME_MODULE
 MODULE_OPT ?= -O1
 
 .PHONY: converted

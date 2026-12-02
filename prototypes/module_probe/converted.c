@@ -3,7 +3,8 @@
 #include <coreinit/dynload.h>
 
 extern const GuestEntry guest_entries[];
-extern const u32 guest_entry_count, guest_resumable;
+extern const u32 guest_entry_count;
+extern const u32 guest_resumable __attribute__((weak));
 extern const GuestCro guest_cros[] __attribute__((weak));
 extern const u32 guest_cro_count __attribute__((weak));
 extern const GuestClass guest_classes[] __attribute__((weak));
@@ -40,7 +41,7 @@ const struct ConverterModule *converter_bind(const struct ConverterHost *service
     module_bulk_copy_enabled = host->bulk_copy;
     module = (struct ConverterModule){
         sizeof(module), CONVERTER_MODULE_ABI, CONVERTER_PROGRAM_ID,
-        guest_entries, guest_entry_count, guest_resumable,
+        guest_entries, guest_entry_count, &guest_resumable ? guest_resumable : 0,
         guest_cros, &guest_cro_count ? guest_cro_count : 0,
         guest_classes, &guest_class_count ? guest_class_count : 0,
         (const struct gs_native *)gs_native_table, &gs_native_count ? gs_native_count : 0,
