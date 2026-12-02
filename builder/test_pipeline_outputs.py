@@ -67,6 +67,7 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(list(inbox.iterdir()), [package])
         manifest = json.loads((package / 'manifest.json').read_text())
         self.assertEqual(manifest['kind'], 'shaders')
+        self.assertEqual(manifest['storage'], 'usb')
         self.assertEqual(manifest['inputs'], inputs)
         self.assertEqual(set(manifest['files']), {'shaders.gsh', 'shaders.idx', 'fallback-shaders.bin'})
         for name, record in manifest['files'].items():
@@ -77,7 +78,8 @@ class OutputTests(unittest.TestCase):
         store = self.root / 'shader-store'
         first = pipeline.launcher_shaders.install(package, store, installed, manifest['shader_contract'])
         (shaders / 'shaders.idx').write_bytes(b'new index')
-        update = pipeline.export_launcher_shaders(self.root, shaders, game, inputs)
+        update = pipeline.export_launcher_shaders(self.root, shaders, game, inputs, storage='sd')
+        self.assertEqual(json.loads((update / 'manifest.json').read_text())['storage'], 'sd')
         active = store / 'games' / inputs['program_id'] / 'active.json'
         (update / 'shaders.idx').write_bytes(b'bad index')
         with self.assertRaisesRegex(ValueError, 'checksum'):
@@ -266,7 +268,7 @@ def build_shaders(*args): pass
             title_id, unique = 0x0004000000086300, 0x00086300
             product, name = 'CTR-P-TEST', 'Retry test'
             encrypted = lambda self: False
-            dlp_source = lambda self: None
+            optional_content_source = lambda self, index, label: None
             read_names = lambda self: None
             f = mock.Mock()
 
@@ -353,7 +355,7 @@ def build_shaders(g, args):
             title_id, unique = 0x0004000000033500, 0x00033500
             product, name = 'CTR-P-AQEE', 'Policy test'
             encrypted = lambda self: False
-            dlp_source = lambda self: None
+            optional_content_source = lambda self, index, label: None
             read_names = lambda self: None
             f = mock.Mock()
 

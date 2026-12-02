@@ -228,7 +228,7 @@ def make_title(game_dir, out, info, art=None, icon_art=None, style='picture', re
         with open(os.path.join(content, 'language.txt'), 'w', encoding='ascii') as f:
             f.write(f'{LANGUAGES.index(language)}\n')
     for f in os.listdir(game_dir):
-        if f.startswith(('update_', 'dlc_')) or f == 'dlp_child.romfs':
+        if f.startswith(('update_', 'dlc_')) or f in ('dlp_child.romfs', 'manual.romfs'):
             os.link(os.path.join(game_dir, f), os.path.join(content, f))
 
 
@@ -251,14 +251,16 @@ def package_conversion_inputs(source, content, inputs, mode, effective_entries):
     originals = [describe(path) for path in sorted(destination.rglob('*')) if path.is_file()]
     effective = [
         describe(path) for path in sorted(content.iterdir())
-        if path.is_file() and (path.name in ('code.bin', 'exheader.bin', 'romfs.bin', 'exefs_icon.bin', 'dlp_child.romfs')
+        if path.is_file() and (path.name in ('code.bin', 'exheader.bin', 'romfs.bin', 'exefs_icon.bin', 'dlp_child.romfs', 'manual.romfs')
                                or path.name.startswith(('update_', 'dlc_')))
     ]
     record = {'format': 1, 'library_namespace': CONVERTER_LIBRARY_NAMESPACE, 'inputs': inputs, 'mode': mode, 'retained': originals, 'effective': effective}
     (destination / 'manifest.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
 
 
-def export_launcher_shaders(sd_root, shaders, game_dir, inputs):
+def export_launcher_shaders(sd_root, shaders, game_dir, inputs, storage='usb'):
+    if storage not in launcher_shaders.DEVICES:
+        raise ValueError('Choose USB or SD for the shared shader library.')
     inbox = sd_root / '3ds-converter' / 'inbox'
     wup_safety.check_output(inbox)
     inbox.mkdir(parents=True, exist_ok=True)
@@ -274,7 +276,7 @@ def export_launcher_shaders(sd_root, shaders, game_dir, inputs):
             with (game_dir / name).open('rb') as stream:
                 program[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
         manifest = {'format': 1, 'kind': 'shaders', 'library_namespace': CONVERTER_LIBRARY_NAMESPACE,
-                    'inputs': inputs, 'program_sha256': program, 'shader_contract': wup_update.shader_contract(ROOT),
+                    'storage': storage, 'inputs': inputs, 'program_sha256': program, 'shader_contract': wup_update.shader_contract(ROOT),
                     'files': files}
         (staging / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         package = inbox / f'shaders-{inputs["program_id"]}-{staging.name.removeprefix(".incoming-")}'
@@ -377,6 +379,7 @@ def main():
     ap.add_argument('--emulator', help='a 3DS emulator\'s user folder (Azahar, Citra) or the 0004009b folder GodMode9 copies off your 3DS '
                                          '(title, in CTRNAND), for the system archives')
     ap.add_argument('--otp')
+    ap.add_argument('--launcher-shader-storage', choices=launcher_shaders.DEVICES, default='usb')
     ap.add_argument('--output-format', choices=('wup','wup-update','homebrew','launcher-shaders'), default='wup')
     ap.add_argument('--wup-update-parts', choices=wup_update.PARTS, default='both')
     ap.add_argument('--wup-base-version', type=int, default=wup_update.BASE_VERSION)
@@ -624,6 +627,10 @@ def build(a):
                 dumps.copy_dlp(plain[game], game_dir)
             except (dumps.DumpError, decrypt.DecryptError) as e:
                 print(f'Warning: skipping unreadable optional Download Play data. {e}', flush=True)
+            try:
+                dumps.copy_manual(game, game_dir)
+            except (dumps.DumpError, decrypt.DecryptError) as e:
+                print(f'Warning: skipping unreadable electronic manual. {e}', flush=True)
         if update:
             preserve = {'preserve_program': retained / 'update'} if retained else {}
             info_u = dumps.add_update(update, plain[update], game_dir, lambda d, t: PROGRESS.at(0.6 + d / t * 0.2), **preserve)
@@ -790,7 +797,7 @@ def build(a):
     if launcher_shaders:
         PROGRESS.stage('Exporting launcher shaders')
         try:
-            where = export_launcher_shaders(Path(a.card or a.out), Path(g.shaders), Path(game_dir), input_summary)
+            where = export_launcher_shaders(Path(a.card or a.out), Path(g.shaders), Path(game_dir), input_summary, a.launcher_shader_storage)
         except (OSError, ValueError) as error:
             fail(f'Launcher shader export failed: {error}')
         if not a.keep:

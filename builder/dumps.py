@@ -193,25 +193,25 @@ class Dump:
     def program(self):
         return ncch(self.program_source())
 
-    def dlp_source(self):
-        """DLP's special content: NCSD partition 2 or CIA content index 2 (not TMD row 2)."""
+    def optional_content_source(self, index, label):
+        """Read the named NCSD partition or CIA content index."""
         if self.cia:
-            matches = [c for c in self.cia.contents if c[1] == 2 and c[4] is not None]
+            matches = [c for c in self.cia.contents if c[1] == index and c[4] is not None]
             if not matches:
                 return None
             if len(matches) != 1:
-                raise DumpError('The Download Play content index is repeated.')
+                raise DumpError(f'The {label} content index is repeated.')
             _, _, _, size, off = matches[0]
         else:
             self.f.seek(0)
             head = self.f.read(0x200)
             if head[0x100:0x104] != b'NCSD':
                 return None
-            off, size = (u32(head, n) * MU for n in (0x130, 0x134))
+            off, size = (u32(head, n) * MU for n in (0x120 + 8 * index, 0x124 + 8 * index))
             if not off and not size:
                 return None
         if off < MU or size < MU or off + size > os.fstat(self.f.fileno()).st_size:
-            raise DumpError('The Download Play content lies outside the dump.')
+            raise DumpError(f'The {label} content lies outside the dump.')
         return FileSlice(self.f, off, size)
 
     def read_names(self):
@@ -336,19 +336,29 @@ def copy_dlp(dump, out_dir):
     Checks the NCCH envelope, RomFS superblock hash and image bounds, not the full
     IVFC tree or the inner child CIA. A future distributor must validate that child.
     """
-    p = dump.dlp_source()
+    return copy_optional_romfs(dump, 2, 'Download Play', out_dir, 'dlp_child.romfs')
+
+
+def copy_manual(dump, out_dir):
+    """Preserve the electronic manual from content index 1, when present."""
+    return copy_optional_romfs(dump, 1, 'electronic manual', out_dir, 'manual.romfs')
+
+
+def copy_optional_romfs(dump, index, label, out_dir, filename):
+    p = dump.optional_content_source(index, label)
     if p is None:
         return False
-    with tempfile.TemporaryDirectory(prefix='.dlp-', dir=out_dir) as tmp:
-        try:
-            ncch(p)
-        except DumpError:
+    output = os.path.join(out_dir, filename)
+    try:
+        p = ncch(p)
+    except DumpError:
+        with tempfile.TemporaryDirectory(prefix='.content-', dir=out_dir) as tmp:
             path = os.path.join(tmp, 'content.ncch')
-            decrypt._full_decrypted(dump.path, 2, path)
+            decrypt._full_decrypted(dump.path, index, path)
             with open(path, 'rb') as f:
                 p = ncch(FileSlice(f, 0, os.fstat(f.fileno()).st_size))
-                return copy_romfs(p, p.pread(0, MU), os.path.join(out_dir, 'dlp_child.romfs'))
-        return copy_romfs(p, p.pread(0, MU), os.path.join(out_dir, 'dlp_child.romfs'))
+                return copy_romfs(p, p.pread(0, MU), output)
+    return copy_romfs(p, p.pread(0, MU), output)
 
 
 def extract_program(dump, out_dir, progress=None, romfs_name='romfs.bin', *, preserve_program=None):

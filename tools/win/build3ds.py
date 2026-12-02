@@ -507,6 +507,15 @@ def build_runtime(g, args):
         base = os.path.basename(s)
         name = base
         flags = runtime_flags(extra)
+        if base == 'launcher_shader_store.cpp' and '-DRECOMP_MODULES' in extra:
+            builder_path = ROOT + '/builder'
+            sys.path.insert(0, builder_path)
+            try:
+                import wup_update
+                contract = wup_update.shader_contract(ROOT)
+            finally:
+                sys.path.remove(builder_path)
+            flags += [f'-DCONVERTER_SHADER_CONTRACT="{contract}"']
         if base == 'apt_mii_qr.cpp':
             flags += [f'-I{ROOT}/toolchain/aac_ppc/include']
         if FFL_TRIAL and base in ('gx2_backend.cpp', 'mii_face.cpp'):

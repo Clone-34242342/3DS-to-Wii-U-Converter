@@ -4,6 +4,7 @@
 //
 // Surfaces hold PICA window rows: row 0 is y = 0, the bottom of the image, which is also how textures are sampled (t = 0 at row
 // 0). So a render target can be sampled as a texture as it is. Screens are rotated into place when they are presented.
+#include "launcher_shader_store.h"
 #include <coreinit/cache.h>
 #include <coreinit/debug.h>
 #include <coreinit/memdefaultheap.h>
@@ -668,26 +669,15 @@ void load_shader_tables() {
     static std::vector<u8> idx;
     std::string folder = "fs:/vol/content";
 #ifdef RECOMP_MODULES
-    char path[112];
-    snprintf(path, sizeof(path), "fs:/vol/external01/3ds-converter/shaders/%016llx",
-             (unsigned long long)g_game.program_id);
-    const std::string shared = path;
-    bool complete = true;
-    for (const char *name : {"shaders.idx", "shaders.gsh", "fallback-shaders.bin"}) {
-        FILE *file = fopen((shared + "/" + name).c_str(), "rb");
-        if (!file) {
-            complete = false;
-            break;
-        }
-        fclose(file);
-    }
-    if (complete) {
-        folder = shared;
-        OSReport("[converter] using shared shader pack for %016llx\n", (unsigned long long)g_game.program_id);
-    }
+    folder = g_game.dir;
 #endif
-    const std::string gsh = folder + "/shaders.gsh";
-    idx = read_whole((folder + "/shaders.idx").c_str(), 0);
+    std::array<std::string, 3> paths{folder + "/shaders.gsh", folder + "/shaders.idx", folder + "/fallback-shaders.bin"};
+#ifdef RECOMP_MODULES
+    auto shared = wiiu::launcher_shader_files(g_game.program_id);
+    if (!shared.front().empty()) paths = std::move(shared);
+#endif
+    const auto &gsh = paths[0];
+    idx = read_whole(paths[1].c_str(), 0);
     shipped_set_id = fnv64(idx.data(), idx.size());
     {
         std::vector<u8> file = read_whole(gsh.c_str(), 0);
@@ -738,7 +728,7 @@ void load_shader_tables() {
     for (auto &lit : ps_uber_family) for (auto *shader : lit) if (shader) generic_pixel_shaders.insert(shader);
     if (ps_uber) generic_pixel_shaders.insert(ps_uber);
     if (ps_uber_lit) generic_pixel_shaders.insert(ps_uber_lit);
-    load_bounded_fallbacks((folder + "/fallback-shaders.bin").c_str());
+    load_bounded_fallbacks(paths[2].c_str());
     // Missing exact states use a generic fragment shader while the compiler
     // prepares a specialized one. Older packs without bounded families retain
     // the full generic shader, including all active lighting and TEV stages.
@@ -5672,7 +5662,10 @@ void gfx_vblank() { vblank_pending = true; }
 // ---- options menu state; the input thread changes it, the GPU thread draws it
 // A game that's held to a frame rate (cap_game) has a line to let it run free, between the volume and quitting: its cutscenes are timed for
 // that rate, the rest of it may look better without (the user, 2026-11-14)
-static bool menu_can_restart;
+static bool menu_can_restart, menu_can_open_converter_home;
+static bool menu_converter_home;
+void menu_enable_converter_home() { menu_can_open_converter_home = true; }
+bool menu_wants_converter_home() { return menu_converter_home; }
 static overlay::Rows menu_rows() {
     return overlay::Rows(cap_game,
 #ifdef RECOMP_RESUMABLE
@@ -5685,7 +5678,7 @@ static overlay::Rows menu_rows() {
 #else
         true,
 #endif
-        menu_can_restart);
+        menu_can_restart, menu_can_open_converter_home);
 }
 static volatile bool menu_is_open;
 static volatile int menu_item, menu_speed = 100, menu_volume = 100;
@@ -5835,6 +5828,7 @@ void menu_input(u32 pressed, bool toggle) {
             } else menu_confirm = menu_item;
         }
 #endif
+        if (menu_item == rows.home) menu_converter_home = true;
         if (menu_item == rows.quit) menu_quit = true;
     }
 }
@@ -5909,6 +5903,7 @@ static void draw_menu_on(GX2ColorBuffer *cb) {
     items[item_count++] = checkpoint::has_state() ? "LOAD STATE" : "LOAD STATE (EMPTY)";
 #endif
     items[item_count++] = "NETWORK SETTINGS";
+    if (menu_can_open_converter_home) items[item_count++] = "CLOSE GAME AND RETURN TO 3DS HOME";
     items[item_count++] = "QUIT TO WII U MENU";
     for (int i = 0; i < item_count; i++) {
         draw_text(w, h, items[i], 165, top + i * rowh + 4, count > 10 ? 3 : 4);
@@ -5999,6 +5994,7 @@ static void draw_menu_on(GX2ColorBuffer *cb) {
     labels[rows.backup] = "Back Up Save to SD Card";
     labels[rows.restore] = confirm == rows.restore ? "Confirm Restore Next Start" : "Restore Newest Backup Next Start";
     if (rows.restart >= 0) labels[rows.restart] = confirm == rows.restart ? "Confirm Restart" : "Restart Game";
+    if (rows.home >= 0) labels[rows.home] = "Close Game and Return to 3DS HOME";
     labels[quit] = "Return to Wii U Menu";
     values[quit] = "";
 

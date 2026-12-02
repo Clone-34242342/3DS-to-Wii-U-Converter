@@ -953,7 +953,21 @@ static u32 linear_alloc(u32 size) {
     return 0;
 }
 
-u32 alloc_linear(u32 size) { return linear_alloc((size + 0xFFF) & ~0xFFFu); }
+u32 alloc_linear(u32 size) {
+    size = (size + 0xFFF) & ~0xFFFu;
+    // Service allocations must stay away from guest heaps that grow in place
+    // at fixed addresses near the bottom of linear memory.
+    for (auto it = linear_free.rbegin(); it != linear_free.rend(); ++it) {
+        if (it->second < size) continue;
+        const u32 remaining = it->second - size;
+        const u32 address = it->first + remaining;
+        if (remaining) it->second = remaining;
+        else linear_free.erase(std::prev(it.base()));
+        linear_used += size;
+        return address;
+    }
+    return 0;
+}
 
 static void linear_free_range(u32 a, u32 size) {
     linear_free[a] = size;
@@ -1137,6 +1151,12 @@ static void svc_locked(CPU *c, u32 imm, Lock &lk) {
     case 0x02: c->r[0] = svc_query_memory(c); break;
     case 0x03:
         LOG("[svc] ExitProcess\n");
+#ifdef RECOMP_MODULES
+        if (handle_converter_guest_exit()) {
+            thread_exit_locked(t, lk);
+            break;
+        }
+#endif
         _exit(0);
     case 0x08: {  // CreateThread(prio=r0, entry=r1, arg=r2, stack=r3, core=r4)
         s32 prio = (s32)c->r[0];

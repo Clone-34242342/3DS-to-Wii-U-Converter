@@ -10,17 +10,58 @@ The Converter library namespace is `edc83de4-6e36-4d27-961a-7a42dcaab123`, a UUI
 
 Installing a converted game publishes a durable library entry on its selected storage. That install remains usable after reboot and after any launcher update that supports its module ABI. Starting or closing a game does not remove its library entry. An incompatible runtime update must leave the installed game, its assets, and its saves intact, with a clear compatibility error and a path back to the previous runtime. The hardware acceptance test installs two entries, reboots, updates only the launcher, and launches both original entries again.
 
+Use an SD catalog as a rebuildable index for the library. Each entry records the original 3DS program ID, the Wii U base title ID, the installation device, and the ExeFS icon reference. Reconcile the catalog with the Wii U title manager’s installed-title list. Use the Converter’s title-ID pattern to narrow the list, then confirm identity with the installed Converter manifest or a matching catalog entry. Index each base title once and associate its update with that entry. Rebuild missing entries when installed metadata is readable. Report an unavailable device separately so unplugging USB does not remove its entries.
+
 Use a small versioned C ABI between game modules and the runtime. Start with a minimal PowerPC RPL that exchanges callbacks and data with the launcher. Verify load, symbol resolution, memory requirements, exit, and switching between two payloads on Aroma hardware. A system RPL being loadable does not establish that a user RPL can load from the intended storage location. If teardown cannot safely reset all guest resources, relaunch the launcher process between games. Bump ABI versions only for incompatible changes. Fixes inside the ABI can ship as one runtime update. Changes to the recompiler's generated game code still require rebuilding modules.
 
 A full WUP built with `--preserve-conversion-inputs` keeps the original base and update program inputs separately in `content/conversion-inputs`. This includes the raw ExeFS payloads and the decompressed ARM code. Its versioned manifest inventories retained and effective files by relative path, size, and SHA-256. Unmodified base and update RomFS images are already in title content. When a RomFS mod is applied, the Builder also retains the pre-mod images. This is the input format for future on-console conversion. Module generation, activation, and rollback are separate from this packaging step.
 
 The PC Builder can export games, replacement native modules, and precompiled shader packs into the same SD inbox, `3ds-converter/inbox/`. Each package declares its kind, the library namespace, the game and input identity, compatibility requirements, and file sizes and hashes. The launcher validates these packages before importing them. Replacement binaries go in the individual game’s save data, in a dedicated module directory beside the player-save directories. Shader updates go in the launcher’s shared shader library. For installed titles, test whether the launcher can import and load modules from each game’s native save area. On homebrew, the equivalent layout uses persistent per-game save directories on SD. The Builder CLI exports shader-only packages with `--output-format launcher-shaders` and `--card` or `--out` pointing to the SD root or a staging root. The exporter publishes the folder after the GX2 shader pack, index, fallback pack, and manifest are present. Shader-only imports update the shared shader library and per-game index without replacing the game module. Native module and shader updates retain the previous usable generation until activation succeeds. Wii U-generated modules and shaders can use the same library formats.
 
+### Writable file precedence
+
+Resolve each file within its own title, archive, and account namespace. For reads from an overlay-enabled namespace, check the matching writable layer first and fall back to the installed file only when there is no override. Route writes to the writable layer and preserve the installed source. Guest NAND writes belong to the system overlay, while replacement game modules belong to the corresponding game's save area. Shared shaders use the launcher shader library.
+
+Expose one persistent guest SD card to all titles in the shared runtime. Map the guest SD root to the `SD3DSCARD` directory at the root of the physical Wii U SD card. A file written by one title remains available when another opens the same guest SD path, subject to guest archive permissions. Keep guest NAND, per-game saves, and the shader library in their own namespaces.
+
+Keep ordinary player saves separate from executable overrides. Only activate a replacement module through the validated update manifest. Where a namespace allows deleting a base file, record the deletion in the overlay so a subsequent read cannot bring the installed copy back. Removing a module update explicitly selects a previous validated generation or the installed module.
+
 Storage preferences live at `3ds-converter/storage.json` on SD. The version 1 record has `launcher`, `system`, and `games` destinations and an `overrides` map keyed by 3DS program ID. Destinations are `nand` or `usb`; an override replaces the game default. The shader library follows its launcher save area and replacement modules follow their game save areas. For staging tests, `python3 builder/launcher_storage.py SD_ROOT --all nand` or `--all usb` selects a destination for everything and clears overrides. Automatic installs should hand verified WUP folders to the existing GX2 installer integration and require the selected USB device to be available before writing. Changing preferences configures future installs; relocation of already installed data requires its own verified transaction.
 
 Keep bundling system files with standalone WUPs as a legacy installation option. Existing standalone installs keep working. New launcher installs can resolve the same assets from the shared system installation. Keep both paths while testing compatibility and migration. Explore optional thin Wii U Menu titles only after proving a supported way to pass a game ID to the launcher and verifying that existing saves can be imported safely.
 
+## HOME Menu suspend and resume
+
+The North American HOME Menu dump (`0004003000008F02`) has distinct APT IPC paths for launching a title and waking an existing application. The recompiled ARM code writes the IPC headers below to the thread command buffer before calling SendSyncRequest.
+
+| Header | APT command | Guest instruction address that loads the header |
+| --- | --- | --- |
+| `00150140` | PrepareToStartApplication | `0012e9b0` |
+| `001b00c4` | StartApplication | `00139408` |
+| `002e0044` | LeaveHomeMenu | `0011a878` |
+| `001c0000` | WakeupApplication | `0011a9fc` |
+| `00190040` | PrepareToStartSystemApplet | `0011abcc` |
+| `001f0084` | StartSystemApplet | `0011a9ac` |
+
+The current launcher handoff relaunches the Wii U title. Implementing the 3DS HOME behavior requires a resumable guest and APT foreground transitions. Keep one game suspended while HOME is active, preserving guest threads, memory, timers, IPC state, and the graphics state needed to resume. Release reconstructible host graphics caches if memory measurements show pressure. Test resuming the same game at the same point, then opening a different game and confirming that the old session is released after its pending saves finish. Consider a versioned disk checkpoint only if the resident approach exceeds the measured Wii U memory budget.
+
+References: [Nintendo 3DS Operations Manual](https://www.nintendo.com/eu/media/downloads/support_1/nintendo_3ds_14/Nintendo3DS_OperationsManual_UK.pdf#page=20), [3dbrew APT services](https://www.3dbrew.org/wiki/NS_and_APT_Services), [3dbrew memory layout](https://www.3dbrew.org/wiki/Memory_layout).
+
 ## System archives
+
+The North American HOME Menu's **Manual** action first reads the logo from the
+manual viewer title `0004003000009202`. Keep the NCCH header's logo region as
+well as the applet's executable and RomFS when importing that title. In Cemu,
+with the original logo present, HOME sent APT PrepareToStartSystemApplet and
+StartSystemApplet for applet `0x115` with a `0x18`-byte argument, then called
+ExitProcess. The current StartSystemApplet stub acknowledges the launch
+without creating the viewer. To display a game's manual, the runtime must
+launch the viewer with that argument, expose the selected game's manual
+content separately from its executable RomFS, and return to HOME on exit.
+
+
+Expose the same guest NAND and SD filesystem to the HOME Menu, games, and system applets. Games should be able to open HOME Menu-created files through the guest archive APIs wherever the 3DS grants access. Keep writes in the shared writable guest state so they follow the title across a runtime restart. Resolve a game’s manual, system applet, or system module request through the active regional system installation, using the calling title’s identity when opening title-specific assets such as manual content. The launch path must return control to the caller when the applet closes. This is a runtime requirement, and applet launch and return remain to be implemented.
+
 
 Provide an import action for the user's 3DS system files. Validate the archive IDs and format, then store one copy in runtime-managed storage for all games in the launcher. Start with a directory the launcher can access on SD. A single launcher-owned installed data area can be tested if users prefer USB or internal storage. A separate system-files app adds cross-title access and lifecycle requirements, so test that access on hardware before making it a required install. Individual games declare the archives they need. Keep user dumps and console keys outside the repository and releases.
 
@@ -32,7 +73,7 @@ To prepare an SD card for a shared-archive runtime test, run `python3 builder/sh
 
 ## Shader storage and correctness
 
-Give the launcher one shared shader library in its writable shared save storage, subject to hardware checks for capacity, access, and recovery. Keep the shader library in its own directory with a compact per-game index and separate it from each account's game saves. Every game requests shaders through the same launcher runtime interface. Share common built-ins and exact compiled blobs. Retain each game's vertex, geometry, material, and fallback selection keys. Keep generated cache entries versioned by shader semantics, stage, target, compiler, and binding layout. Reuse byte-identical programs safely and treat broader semantic deduplication as a separate correctness change. Stream the selected programs and keep a bounded resident cache. On the PC, the library installer stores identical pack files by hash. Rollback checks the previous manifest, installed game identity, shader contract, and all three blobs before replacing the active pointer. The Wii U runtime still needs to read and use that selection. Install new indexes and library generations without discarding the previous generation before the new one is usable.
+Give the launcher one shared shader library in its writable shared save storage, subject to hardware checks for capacity, access, and recovery. Keep the shader library in its own directory with a compact per-game index and separate it from each account's game saves. Every game requests shaders through the same launcher runtime interface. Share common built-ins and exact compiled blobs. Retain each game's vertex, geometry, material, and fallback selection keys. Keep generated cache entries versioned by shader semantics, stage, target, compiler, and binding layout. Reuse byte-identical programs safely and treat broader semantic deduplication as a separate correctness change. Stream the selected programs and keep a bounded resident cache. On the PC, the library installer stores identical pack files by hash. Rollback checks the previous manifest, installed game identity, shader contract, and all three blobs before replacing the active pointer. The module runtime imports staged shader packages before selecting a game and reads the active or previous generation. Builder exports choose USB or SD. USB uses the shared save of a launcher installed on USB. SD uses the Converter directory on the card. Packages without a destination use the launcher’s mounted native save, with NAND recognized first and USB as the alternative. This lookup does not mount another title’s save or move the launcher. Verify both destinations and interrupted imports on hardware before enabling this flow by default. Install new indexes and library generations without discarding the previous generation before the new one is usable.
 
 The eight Builder 2.0.2 packages built for the hardware test contained 134,182,344 bytes of fallback packs. Four were byte-identical, with five distinct whole-file hashes overall. Whole-pack deduplication alone would avoid 50,324,568 bytes for those inputs. Per-program deduplication may save more. This measurement covers the fallback packs only.
 

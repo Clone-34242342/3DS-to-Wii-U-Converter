@@ -20,6 +20,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <filesystem>
 #include <chrono>
 #include <functional>
@@ -262,7 +263,52 @@ static std::string shared_system_archive_path(const char *name) {
 
 // System archives (NCCH archive 0x2345678A) come from system_archives/<title id>.romfs, next to the game files
 // in the working directory or in the source tree (tools/import_system_archives.py makes them).
-static std::string system_archive_path(u64 tid) {
+static std::string converter_library_root() {
+    return g_game.dir + "/converter-library";
+}
+
+static std::string manual_archive_path;
+static u64 manual_archive_title;
+
+void configure_manual_archive(const std::string &path) {
+    manual_archive_path = path;
+    const auto id = fsys::path(path).parent_path().parent_path().filename().string();
+    std::from_chars(id.data(), id.data() + id.size(), manual_archive_title, 16);
+}
+
+std::string converter_title_icon(u64 tid) {
+    if ((tid >> 32) != 0x00040000) return {};
+    char name[32];
+    snprintf(name, sizeof name, "/%016llx.smdh", (unsigned long long)tid);
+    std::string path = converter_library_root() + name;
+    std::error_code ec;
+    if (fsys::file_size(path, ec) != 0x36c0 || ec) return {};
+    FILE *file = fopen(path.c_str(), "rb");
+    if (!file) return {};
+    char magic[4];
+    const bool valid = fread(magic, 1, sizeof magic, file) == sizeof magic &&
+                       memcmp(magic, "SMDH", sizeof magic) == 0;
+    fclose(file);
+    return valid ? path : std::string{};
+}
+
+std::vector<u64> converter_library_titles() {
+    std::vector<u64> titles;
+    std::error_code ec;
+    for (fsys::directory_iterator it(converter_library_root(), ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (name.size() != 21 || name.compare(16, 5, ".smdh") != 0) continue;
+        u64 tid = 0;
+        const auto parsed = std::from_chars(name.data(), name.data() + 16, tid, 16);
+        if (parsed.ptr == name.data() + 16 && parsed.ec == std::errc{} && !converter_title_icon(tid).empty())
+            titles.push_back(tid);
+    }
+    std::sort(titles.begin(), titles.end());
+    titles.erase(std::unique(titles.begin(), titles.end()), titles.end());
+    return titles;
+}
+
+std::string system_archive_path(u64 tid) {
     char name[64];
     snprintf(name, sizeof name, "%016llx.romfs", (unsigned long long)tid);
     #ifdef __WIIU__
@@ -951,6 +997,20 @@ static void report_read_timing(u32 bytes, u64 io_ns, u64 spent_ns, u64 wait_ns) 
 }
 #endif
 
+static std::string guest_sd_root() {
+#if defined(__WIIU__) && defined(RECOMP_MODULES)
+    return "fs:/vol/external01/SD3DSCARD";
+#else
+    return g_save_base + "/sdmc";
+#endif
+}
+
+static std::string system_save_root(u32 high, u32 low) {
+    char suffix[32];
+    snprintf(suffix, sizeof suffix, "/system/%08x%08x", low, high);
+    return g_save_base + suffix;
+}
+
 static std::string archive_dir(u32 id, const LowPath &p) {
     std::string root = save_root();
     switch (id) {
@@ -961,14 +1021,11 @@ static std::string archive_dir(u32 id, const LowPath &p) {
         snprintf(b, sizeof b, "/extdata/%08x%08x", p.word(2), p.word(1));
         return (id == 7 ? g_save_base + "/shared" : root) + b;
     }
-    case 8: {
-        char b[64];
-        snprintf(b, sizeof b, "/system/%08x%08x", p.word(1), p.word(0));
-        return g_save_base + b;
-    }
+    case 8:
+        return system_save_root(p.word(0), p.word(1));
     case 9:  // SDMC
     case 10: // SDMCWriteOnly
-        return g_save_base + "/sdmc";
+        return guest_sd_root();
     }
     return "";
 }
@@ -1019,7 +1076,7 @@ struct FileSession : Service {
             if (!romfs) {
                 const auto normalized = fsys::path(path).lexically_normal().generic_string();
                 auto inside = [&](const std::string &root) { return !root.empty() && normalized.rfind(root + "/", 0) == 0; };
-                if (path.find('\0') != std::string::npos || normalized != path || (!inside(g_game.dir) && !inside(g_save_base))) {
+                if (path.find('\0') != std::string::npos || normalized != path || (!inside(g_game.dir) && !inside(g_save_base) && !inside(guest_sd_root()))) {
                     a.fail("saved file path is outside title storage"); return false;
                 }
                 fd = open(path.c_str(), open_flags); // never create/truncate a permanent save
@@ -1596,6 +1653,8 @@ struct FsUser : Service {
             u64 tid = (u64)p.word(0) | ((u64)p.word(1) << 32);
             a.dlc = (tid >> 32) == 0x0004008C;
             a.host = !a.dlc ? system_archive_path(tid) : fsys::exists(g_game.dir + "/dlc_contents.bin") ? g_game.dir + "/dlc_" : "";
+            if (tid == manual_archive_title && !manual_archive_path.empty()) a.host = manual_archive_path;
+            if (a.host.empty() && !a.dlc) a.host = converter_title_icon(tid);
             if (a.host.empty()) {
                 if (!a.dlc && g_missing_system_archive != tid) {  // a game without DLC asking for it is normal
                     LOG("[fs] system archive %016llx isn't in this build\n", (unsigned long long)tid);
@@ -1647,6 +1706,8 @@ struct FsUser : Service {
                 char nm[24];
                 snprintf(nm, sizeof nm, "%08x.romfs", p.data.size() >= 8 ? p.word(1) : 0);
                 host += nm;
+            } else if (!manual_archive_path.empty() && host == manual_archive_path) {
+                if (p.data.size() != 20 || p.word(1) != 1 || p.word(2) != 0) return ERR_NOT_FOUND;
             } else if (p.data.size() == 20 && p.word(2) == 2) {
                 // NCCH file paths select the section independently of the title.
                 // System titles store public ExeFS assets beside their RomFS.
@@ -1655,8 +1716,15 @@ struct FsUser : Service {
                 VLOG("[fs] system ExeFS content %u, asset %.8s\n", p.word(1), asset.c_str());
                 if (p.word(1) != 0 || (asset != "icon" && asset != "banner" && asset != "logo"))
                     return ERR_NOT_FOUND;
-                host = fsys::path(host).replace_extension("exefs_" + asset + ".bin").string();
+                if (fsys::path(host).extension() == ".smdh") {
+                    if (asset != "icon")
+                        host = fsys::path(host).replace_extension(asset + ".bin").string();
+                } else {
+                    host = fsys::path(host).replace_extension("exefs_" + asset + ".bin").string();
+                }
             }
+            if (fsys::path(host).extension() == ".smdh" &&
+                (p.data.size() != 20 || p.word(2) != 2)) return ERR_NOT_FOUND;
             fs->path = host;
             fs->fd = open(host.c_str(), O_RDONLY);
             if (fs->fd < 0) return ERR_NOT_FOUND;
@@ -1952,6 +2020,19 @@ struct FsUser : Service {
             ipc.set(5, info.duplicate);
             break;
         }
+        case 0x0856: {  // CreateSystemSaveData(high, low, size, block size, dirs, files, buckets, duplicate)
+            const std::string dir = system_save_root(ipc[1], ipc[2]);
+            std::error_code ec;
+            const bool created = fsys::create_directories(dir, ec);
+            if (ec || (created && !keep_format_info(dir, {ipc[3], ipc[5], ipc[6], ipc[9] & 1}))) {
+                if (created) fsys::remove(dir, ec);
+                ipc.result(ERR_IO);
+                break;
+            }
+            if (created) save_changed(dir);
+            ipc.ok();
+            break;
+        }
         case 0x0830:    // legacy CreateExtSaveData(media, save id u64, icon size, directories, files, [icon])
         case 0x0835:    // legacy DeleteExtSaveData(media, save id low)
         case 0x0851:    // CreateExtSaveData(info: media type, save id u64, unknown; directories, files, size limit u64, icon size, [icon])
@@ -2008,6 +2089,11 @@ struct FsUser : Service {
         case 0x0821:  // CardSlotIsInserted
             ipc.ok(2);
             ipc.set(2, 1);
+            break;
+        case 0x087D:  // GetNumSeeds
+        case 0x0883:  // GetNumTitleTags
+            ipc.ok(2);
+            ipc.set(2, 0);
             break;
         case 0x082E:  // GetProductInfo(process id)
             ipc.ok(6);
