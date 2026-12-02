@@ -578,10 +578,10 @@ GX2PixelShader *load_ps(u32 index) {
 
 // This separate optional pack keeps shaders.gsh below its resident-size cap.
 // Its programs are copied to GX2 memory lazily; no SD reads occur during draws.
-void load_bounded_fallbacks() {
+void load_bounded_fallbacks(const char *path) {
     for (auto &lit : ps_uber_bounded_index) for (auto &mask : lit)
         for (auto &stages : mask) for (auto &index : stages) index = MISSED;
-    FILE *file = fopen("fs:/vol/content/fallback-shaders.bin", "rb");
+    FILE *file = fopen(path, "rb");
     if (!file) return;  // packs from before bounded fallbacks remain valid
     u32 header[3];
     std::array<u64, 2048> keys;
@@ -666,16 +666,37 @@ void load_extra_pixel_shaders() {
 
 void load_shader_tables() {
     static std::vector<u8> idx;
-    idx = read_whole("fs:/vol/content/shaders.idx", 0);
+    std::string folder = "fs:/vol/content";
+#ifdef RECOMP_MODULES
+    char path[112];
+    snprintf(path, sizeof(path), "fs:/vol/external01/3ds-converter/shaders/%016llx",
+             (unsigned long long)g_game.program_id);
+    const std::string shared = path;
+    bool complete = true;
+    for (const char *name : {"shaders.idx", "shaders.gsh", "fallback-shaders.bin"}) {
+        FILE *file = fopen((shared + "/" + name).c_str(), "rb");
+        if (!file) {
+            complete = false;
+            break;
+        }
+        fclose(file);
+    }
+    if (complete) {
+        folder = shared;
+        OSReport("[converter] using shared shader pack for %016llx\n", (unsigned long long)g_game.program_id);
+    }
+#endif
+    const std::string gsh = folder + "/shaders.gsh";
+    idx = read_whole((folder + "/shaders.idx").c_str(), 0);
     shipped_set_id = fnv64(idx.data(), idx.size());
     {
-        std::vector<u8> file = read_whole("fs:/vol/content/shaders.gsh", 0);
+        std::vector<u8> file = read_whole(gsh.c_str(), 0);
         if (file.empty()) FATAL("shaders.gsh is missing\n");
         gfd_scan(file.data(), (u32)file.size(), idx.data(), (u32)idx.size());
         if (file.size() <= GFD_RESIDENT_LIMIT) gfd_resident = std::move(file);
     }
     if (gfd_resident.empty()) {
-        gfd_file = fopen("fs:/vol/content/shaders.gsh", "rb");
+        gfd_file = fopen(gsh.c_str(), "rb");
         if (!gfd_file) FATAL("shaders.gsh is missing\n");
         OSReport("[3dii-u shader] large pack uses streamed reads\n");
     } else {
@@ -717,7 +738,7 @@ void load_shader_tables() {
     for (auto &lit : ps_uber_family) for (auto *shader : lit) if (shader) generic_pixel_shaders.insert(shader);
     if (ps_uber) generic_pixel_shaders.insert(ps_uber);
     if (ps_uber_lit) generic_pixel_shaders.insert(ps_uber_lit);
-    load_bounded_fallbacks();
+    load_bounded_fallbacks((folder + "/fallback-shaders.bin").c_str());
     // Missing exact states use a generic fragment shader while the compiler
     // prepares a specialized one. Older packs without bounded families retain
     // the full generic shader, including all active lighting and TEV stages.
