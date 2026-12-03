@@ -29,6 +29,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -629,6 +630,38 @@ def build_code(g, args):
     link_game(g, rt, code, getattr(args, 'link_flags', None))
 
 
+def build_game_module(g, args):
+    """Compile a replacement module bearing the converted program's ID."""
+    if need_gen(g):
+        do_gen(g, args)
+    link_setup()
+    program = int(json.load(open(g.dir + '/info.json', encoding='utf-8'))['program_id'], 16)
+    work = g.out + '/module-objects'
+    os.makedirs(work, exist_ok=True)
+    optimization = shlex.split(args.opt) if args.opt else ['-O1']
+    flags = [BIN + 'gcc.exe', '-std=gnu11', *optimization, '-w', '-DESPRESSO', '-mcpu=750',
+             '-meabi', '-mhard-float', '-fno-math-errno', '-ffp-contract=off', '-fno-strict-aliasing',
+             f'-I{WUT}/include', f'-I{PORT}', f'-I{PORT}/wiiu', f'-I{RT}', '-DRECOMP_GAME_MODULE',
+             f'-DCONVERTER_PROGRAM_ID=0x{program:016x}ull']
+    sources = sorted(glob.glob(g.gen_dir + '/*.c')) + [
+        PORT + '/wiiu/converted_module_entry.c', PORT + '/wiiu/converted_module_exports.S']
+    items = [(os.path.basename(source), source, work + '/' + os.path.basename(source) + '.o', flags)
+             for source in sources]
+    compile_all(items, args.jobs, 'game module', False)
+    elf, module = work + '/module.elf', g.out + '/module.rpl'
+    targets = [
+        (flags[0], [f'-specs={WUT}/share/wut.specs', '-mcpu=750', '-meabi', '-mhard-float',
+                    '-nostdlib', '-Wl,-e,rpl_entry', *(item[2] for item in items), '-lgcc', '-o', elf]),
+        ('elf2rpl.exe', ['--rpl', elf, module]),
+    ]
+    for tool, argv in targets:
+        result = run([tool, *argv], cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     text=True, errors='replace')
+        if result.returncode:
+            sys.exit(f'Game module build failed in {tool}:\n{result.stdout[-1800:]}')
+    return module
+
+
 def validate_native_gs_symbols(symbols, required):
     """A weak lookup must use the same C name as the optional generated table."""
     names = {}
@@ -746,8 +779,12 @@ def gfd_blocks(data):
     if data[:4] != b'Gfx2':
         raise ValueError('not a GFD file')
     p = struct.unpack('>I', data[4:8])[0]
+    if p != GFD_HEADER:
+        raise ValueError('invalid GFD header size')
     while p + BLOCK_HEADER <= len(data) and data[p:p + 4] == b'BLK{':
         head, _, _, kind, size = struct.unpack('>5I', data[p + 4:p + 24])
+        if head < BLOCK_HEADER or p + head + size > len(data):
+            raise ValueError('invalid GFD block size')
         yield kind, data[p:p + head], data[p + head:p + head + size]
         p += head + size
 
@@ -826,6 +863,17 @@ def check_registers(path, droppable=frozenset()):
         print(f'{len(dropped)} geometry shader draws left to the CPU: their programs failed GPU validation')
 
 
+def cached_shader_valid(path, kinds):
+    try:
+        with open(path, 'rb') as stream:
+            data = stream.read()
+        blocks = list(gfd_blocks(data))
+        return (tuple(kind for kind, _, _ in blocks) == (*kinds, GFD_END)
+                and sum(len(head) + len(body) for _, head, body in blocks) == len(data) - GFD_HEADER)
+    except (OSError, ValueError, struct.error):
+        return False
+
+
 def compile_shaders(out, jobs):
     """out/glsl/list.txt, from shadergen, names every shader in order. All GLSL here declares its uniforms in blocks, and the renderer keeps the GPU in block mode."""
     glsl = out + '/glsl'
@@ -835,19 +883,59 @@ def compile_shaders(out, jobs):
     tmp = out + '/batches'
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
-    order, batches = [], []
+    cache = os.path.join(obj_cache(), 'shader-gfd-v1')
+    os.makedirs(cache, exist_ok=True)
+    compiler_digest = hashlib.sha256()
+    dependencies = sorted(glob.glob(os.path.join(os.path.dirname(GLSLC), '*.dll')))
+    for filename in [GLSLC, *dependencies]:
+        with open(filename, 'rb') as tool:
+            compiler_digest.update(hashlib.file_digest(tool, 'sha256').digest())
+    tool_id = compiler_digest.digest()
+    lookups = {}
+    order, batches, outputs = [], [], []
+    missing = {}
     for flag, files in (('-vs', vs), ('-ps', ps)):
-        for i in range(0, len(files), 100):
-            o = f'{tmp}/{len(batches):05}.gsh'
-            argv = [GLSLC]
-            for n in files[i:i + 100]:
-                argv += [flag, n]
-            argv += ['-o', o]
-            order.append(o)
-            batches.append((os.path.basename(o), argv, glsl, None))
-    failed = run_jobs(batches, jobs, 'shaders')
-    if failed:
-        sys.exit('shader compiler failed on ' + ', '.join(failed))
+        kinds = (VS_HEAD, VS_PROG) if flag == '-vs' else (PS_HEAD, PS_PROG)
+        for name in files:
+            with open(os.path.join(glsl, name), 'rb') as source:
+                key = hashlib.sha256(tool_id + flag.encode() + source.read()).hexdigest()
+            path = os.path.join(cache, key + '.gsh')
+            order.append(path)
+            if path not in lookups:
+                lookups[path] = cached_shader_valid(path, kinds)
+                if not lookups[path]:
+                    missing[path] = (flag, name, kinds)
+    for flag in ('-vs', '-ps'):
+        pending = [(path, name, kinds) for path, (stage, name, kinds) in missing.items() if stage == flag]
+        for i in range(0, len(pending), 100):
+            batch = pending[i:i + 100]
+            path = f'{tmp}/{len(batches):05}.gsh'
+            argv = [GLSLC, *(arg for _, name, _ in batch for arg in (flag, name)), '-o', path]
+            batches.append((os.path.basename(path), argv, glsl, None))
+            outputs.append((path, batch))
+    print(f'shader cache: {len(order)} requests, {len(missing)} unique compiles', flush=True)
+    if batches:
+        failed = run_jobs(batches, jobs, 'shaders')
+        if failed:
+            sys.exit('shader compiler failed on ' + ', '.join(failed))
+    for path, batch in outputs:
+        with open(path, 'rb') as compiled:
+            data = compiled.read()
+        blocks = list(gfd_blocks(data))
+        kinds = batch[0][2]
+        programs = [[head + body for kind, head, body in blocks if kind == stage] for stage in kinds]
+        if any(len(items) != len(batch) for items in programs) or not blocks or blocks[-1][0] != GFD_END:
+            sys.exit(f'{path}: compiler output does not match the requested shaders')
+        end = b''.join(blocks[-1][1:])
+        for (dest, _, _), head, body in zip(batch, *programs):
+            with tempfile.NamedTemporaryFile(dir=cache, delete=False) as shader:
+                staging = shader.name
+                shader.write(data[:GFD_HEADER] + head + body + end)
+            try:
+                os.replace(staging, dest)
+            finally:
+                if os.path.exists(staging):
+                    os.remove(staging)
     counts = merge_gfd(order, out + '/shaders.gsh')
     if counts != {VS_HEAD: len(vs), PS_HEAD: len(ps)}:
         sys.exit(f'expected {len(vs)} vertex and {len(ps)} pixel shaders, the compiler made {counts}')

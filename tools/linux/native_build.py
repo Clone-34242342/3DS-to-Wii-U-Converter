@@ -73,7 +73,7 @@ def prepare_entries(game_dir, cro_base):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("command", choices=["code", "shaders", "selftest"])
+    ap.add_argument("command", choices=["code", "module", "shaders", "selftest"])
     ap.add_argument("--game-dir", type=Path)
     ap.add_argument("--name")
     ap.add_argument("--output", type=Path)
@@ -95,7 +95,7 @@ def main():
     if a.resumable: a.execution_mode = "resumable"
     a.resumable = a.execution_mode == "resumable"
     if a.jobs < 1: ap.error("--jobs must be positive")
-    if a.resumable and a.command != 'code': ap.error('--resumable applies only to code')
+    if a.resumable and a.command not in ('code', 'module'): ap.error('--resumable applies only to code and modules')
     if a.resumable and a.work == ROOT / 'build_native':
         a.work = ROOT / 'build_native_resumable'
     b = load_builder(a.work, a.compiler)
@@ -105,7 +105,7 @@ def main():
         selftest.main()
         return
     if not a.game_dir or not a.output: ap.error("--game-dir and --output are required")
-    if a.command == "code":
+    if a.command in ("code", "module"):
         sdk = a.devkitpro.resolve(); wut = (a.wut or sdk / "wut").resolve()
         targets = {"devkitPPC": sdk / "devkitPPC", "tools": sdk / "tools", "wut": wut}
         digest = hashlib.sha256(str(targets).encode()).hexdigest()[:12]
@@ -126,7 +126,7 @@ def main():
         b.DKP = str(alias); b.WUT = str(alias / "wut"); b.BIN = str(tools.resolve() / "powerpc-eabi-")
         if a.cafeglsl_ppc: b.CAFEGLSL_PPC = str(a.cafeglsl_ppc.resolve())
         os.environ.update(DEVKITPRO=str(alias), DEVKITPPC=str(alias / "devkitPPC"), PATH=str(tools.resolve()) + os.pathsep + str(alias / "devkitPPC/bin") + os.pathsep + str(alias / "tools/bin") + os.pathsep + os.environ["PATH"])
-    if a.command == 'code' and not a.module_runtime_probe:
+    if a.command in ('code', 'module') and not a.module_runtime_probe:
         try:
             prepare_entries(a.game_dir.resolve(), b.CRO_BASE)
         except subprocess.CalledProcessError as error:
@@ -161,6 +161,7 @@ def main():
                     "code_sha256": hashlib.sha256((a.game_dir / "code.bin").read_bytes()).hexdigest(),
                     "rpx_sha256": hashlib.sha256(Path(game.rpx).read_bytes()).hexdigest()}
         (a.output / "execution-build.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    elif a.command == "module": b.build_game_module(game, args)
     else: b.build_shaders(game, args)
 
 

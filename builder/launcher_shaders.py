@@ -8,7 +8,8 @@ from shared_archives import digest_file, publish_file
 from wup_update import write_manifest
 
 NAMESPACE = 'edc83de4-6e36-4d27-961a-7a42dcaab123'
-DEVICES = ('usb', 'sd')
+DEVICES = ('usb', 'sd', 'save')
+DEFAULT_DEVICE = 'sd'
 FILES = ('shaders.gsh', 'shaders.idx', 'fallback-shaders.bin')
 
 

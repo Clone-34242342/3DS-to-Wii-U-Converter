@@ -1,4 +1,7 @@
 // Kernel objects, scheduler and SVCs.
+#ifdef __WIIU__
+#include "converter_pair.h"
+#endif
 #include "kernel.h"
 
 #ifdef __WIIU__
@@ -1151,6 +1154,12 @@ static void svc_locked(CPU *c, u32 imm, Lock &lk) {
     case 0x02: c->r[0] = svc_query_memory(c); break;
     case 0x03:
         LOG("[svc] ExitProcess\n");
+#ifdef __WIIU__
+        if (wiiu::converter_pair_guest_exit()) {
+            thread_exit_locked(t, lk);
+            break;
+        }
+#endif
 #ifdef RECOMP_MODULES
         if (handle_converter_guest_exit()) {
             thread_exit_locked(t, lk);

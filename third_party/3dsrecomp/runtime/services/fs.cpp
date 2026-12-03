@@ -1,4 +1,7 @@
 // fs:USER: RomFS from romfs.bin, save data / extdata / sdmc in host folders.
+#ifdef __WIIU__
+#include "converter_pair.h"
+#endif
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -24,6 +27,7 @@
 #include <filesystem>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -52,6 +56,7 @@ bool direct_read(void *dst, u32 len, u64 off, bool *cached = nullptr);
 long save_write(int fd, const void *data, u32 len, u64 at);  // save_storage.cpp
 void save_resize(int fd, u64 size);
 void save_dirty();
+bool ensure_save_capacity(const std::string &file, u64 incoming);
 // the game's save files held in memory, written out by the card thread (save_storage.cpp)
 struct SaveFile;
 std::shared_ptr<SaveFile> save_file_open(const std::string &path, int fd);
@@ -68,6 +73,7 @@ using wiiu::save_resize;
 #define FS_NOTE(...) wiiu::note(__VA_ARGS__)
 #define SAVE_DIRTY() wiiu::save_dirty()
 #define SAVE_SETTLE(prefix, forget) wiiu::save_settle(prefix, forget)
+#define SAVE_CAPACITY(path, size) wiiu::ensure_save_capacity(path, size)
 // a file operation of the game's: it takes its turn with the others, and a frozen game reports which one it's stuck in. Reads of the game's RomFS (0x0802, read
 // only, from the title's content) take turns only among themselves, so a save being written out or flushed (seconds, for Tomodachi Life) never holds up loading.
 struct FsIo {
@@ -79,6 +85,7 @@ struct FsIo {
 #define FS_NOTE(...)
 #define SAVE_DIRTY()
 #define SAVE_SETTLE(prefix, forget) true
+#define SAVE_CAPACITY(path, size) true
 struct FsIo {
     explicit FsIo(u32) {}
 };
@@ -313,6 +320,8 @@ std::string system_archive_path(u64 tid) {
     snprintf(name, sizeof name, "%016llx.romfs", (unsigned long long)tid);
     #ifdef __WIIU__
     if (fsys::exists(g_game.dir + "/" + name)) return g_game.dir + "/" + name;
+    auto paired = wiiu::paired_system_archive(name);
+    if (!paired.empty()) return paired;
     return shared_system_archive_path(name);
 #endif
     for (std::string dir : {g_game.dir + "/../system_archives/", g_game.dir + "/system_archives/", std::string("system_archives/")
@@ -1241,6 +1250,8 @@ struct FileSession : Service {
             u64 off = (u64)ipc[1] | ((u64)ipc[2] << 32);
             u32 len = ipc[3];
             u32 src = ipc[6];
+            const u64 file_limit = std::numeric_limits<off_t>::max();
+            if (off > file_limit || len > file_limit - off) { ipc.result(ERR_IO); break; }
             s64 n;
             run_blocked(*ipc.lk, [&] {
             FS_NOTE("save: writing %x bytes to %s", len, path.c_str());
@@ -1251,12 +1262,14 @@ struct FileSession : Service {
 #endif
             {
                 FsIo io(0x0803);
-                n = romfs ? 0 : save_write(fd, gptr(src), len, off);
+                n = 0;
+                if (!romfs && len)
+                    n = SAVE_CAPACITY(path, off + len) ? save_write(fd, gptr(src), len, off) : -1;
             }
             save_unlock();
             FS_NOTE("save: written, %d", (int)n);
             });
-            if (n < 0) n = 0;
+            if (n < 0) { ipc.result(ERR_IO); break; }
             if (g_verbose) LOG("[fs] write %s off %llx len %x\n", path.c_str(), (unsigned long long)off, len);
             if (!romfs && n > 0) {
                 written = true;
@@ -1276,8 +1289,10 @@ struct FileSession : Service {
             break;
         }
         case 0x0805: {  // SetSize
+            bool resized = true;
             if (!romfs) {
                 const u64 size = (u64)ipc[1] | ((u64)ipc[2] << 32);
+                if (size > static_cast<u64>(std::numeric_limits<off_t>::max())) { ipc.result(ERR_IO); break; }
                 run_blocked(*ipc.lk, [&] {
                 save_lock();
 #ifdef __WIIU__
@@ -1286,10 +1301,16 @@ struct FileSession : Service {
 #endif
                 {
                     FsIo io(0x0805);
-                    save_resize(fd, size);
+                    resized = SAVE_CAPACITY(path, size);
+                    if (resized) {
+                        save_resize(fd, size);
+                        struct stat result{};
+                        resized = fstat(fd, &result) == 0 && static_cast<u64>(result.st_size) == size;
+                    }
                 }
                 save_unlock();
                 });
+                if (!resized) { ipc.result(ERR_IO); break; }
                 written = true;
                 save_changed(path);
             }
@@ -1919,14 +1940,26 @@ struct FsUser : Service {
             u64 size = (u64)ipc[7] | ((u64)ipc[8] << 32);
             if (fsys::exists(path)) { ipc.result(ERR_FILE_EXISTS); break; }
             if (!fsys::exists(fsys::path(path).parent_path())) { ipc.result(ERR_PATH_NOT_FOUND); break; }
-            int fd = open(path.c_str(), O_CREAT | O_RDWR, 0644);
-            if (fd >= 0) {
+            if (size > static_cast<u64>(std::numeric_limits<off_t>::max())) { ipc.result(ERR_IO); break; }
+            u32 result = ERR_IO;
+            run_blocked(*ipc.lk, [&] {
+                FsIo io(0x0808);
+                if (!SAVE_CAPACITY(path, size)) return;
+                const int fd = open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0644);
+                if (fd < 0) {
+                    result = errno == EEXIST ? ERR_FILE_EXISTS : ERR_PATH_NOT_FOUND;
+                    return;
+                }
                 save_resize(fd, size);
-                close(fd);
-            }
+                struct stat actual{};
+                const bool sized = fstat(fd, &actual) == 0 && static_cast<u64>(actual.st_size) == size;
+                const bool closed = close(fd) == 0;
+                if (sized && closed) result = 0;
+                else unlink(path.c_str());
+            });
             VLOG("[fs] CreateFile %s size %llx\n", path.c_str(), (unsigned long long)size);
-            save_changed(path);
-            ipc.result(fd >= 0 ? 0 : ERR_PATH_NOT_FOUND);
+            if (!result) save_changed(path);
+            ipc.result(result);
             break;
         }
         case 0x0809: {  // CreateDirectory(transaction, archive, type, size, attrs, desc, ptr)
